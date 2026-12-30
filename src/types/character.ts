@@ -12,6 +12,21 @@ export type PosePresetId =
   | 'peace'
   | 'tpose';
 
+export interface BoneOffset {
+  x: number;
+  y: number;
+  z: number;
+}
+
+export interface ArmOffsets {
+  rightUpperArm: BoneOffset;
+  rightLowerArm: BoneOffset;
+  rightHand: BoneOffset;
+  leftUpperArm: BoneOffset;
+  leftLowerArm: BoneOffset;
+  leftHand: BoneOffset;
+}
+
 export interface Export2DOptions {
   pixelSize: number;     // ドット画の縦解像度 (例: 64 ~ 160)
   colorSteps: number;    // ドット画の減色階調数 (例: 4 ~ 12)
@@ -31,6 +46,7 @@ export interface ViewerParams {
   showSkeleton: boolean;
   posePreset: PosePresetId;
   armDownDeg: number; // 腕の下げ角度の微調整 (20 ~ 82度)
+  armOffsets: ArmOffsets;
   expressionWeights: Record<string, number>;
   exportOptions: Export2DOptions;
 }

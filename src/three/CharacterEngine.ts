@@ -3,7 +3,15 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
 import type { VRM, VRMHumanBoneName } from '@pixiv/three-vrm';
-import type { Export2DMode, Export2DOptions, ModelMetadata, PosePresetId, ViewerParams } from '../types/character';
+import type {
+  ArmOffsets,
+  BoneOffset,
+  Export2DMode,
+  Export2DOptions,
+  ModelMetadata,
+  PosePresetId,
+  ViewerParams,
+} from '../types/character';
 import { renderTo2DDataURL } from './export2D';
 
 export class CharacterEngine {
@@ -198,18 +206,30 @@ export class CharacterEngine {
   }
 
   /**
-   * VRMHumanoid正規化ボーンへのポーズプリセット適用（全10種）
+   * 現在のボーン回転に微調整オフセットを加算適用する
    */
-  private applyPose(preset: PosePresetId, armDownDeg: number): void {
+  private addBoneRotationOffset(boneName: VRMHumanBoneName, offset: BoneOffset): void {
+    if (offset.x === 0 && offset.y === 0 && offset.z === 0) return;
+    const node = this.currentVrm?.humanoid?.getNormalizedBoneNode(boneName);
+    if (!node) return;
+
+    const isVrm0 = this.currentVrm?.meta?.metaVersion === '0';
+    const signXZ = isVrm0 ? -1 : 1;
+
+    node.rotation.x += THREE.MathUtils.degToRad(offset.x * signXZ);
+    node.rotation.y += THREE.MathUtils.degToRad(offset.y);
+    node.rotation.z += THREE.MathUtils.degToRad(offset.z * signXZ);
+  }
+
+  private applyPose(preset: PosePresetId, armDownDeg: number, armOffsets: ArmOffsets): void {
     if (!this.currentVrm?.humanoid) return;
     this.currentVrm.humanoid.resetNormalizedPose();
 
     switch (preset) {
       case 'tpose':
-        return;
+        break;
 
       case 'relaxed':
-        // 自然な立ちポーズ
         this.setBoneRotation('leftUpperArm', 0, 0, -armDownDeg);
         this.setBoneRotation('rightUpperArm', 0, 0, armDownDeg);
         this.setBoneRotation('leftLowerArm', 0, -10, -5);
@@ -219,7 +239,6 @@ export class CharacterEngine {
         break;
 
       case 'walk':
-        // 歩きポーズ
         this.setBoneRotation('leftUpperArm', 0, -22, -armDownDeg);
         this.setBoneRotation('rightUpperArm', 0, -22, armDownDeg);
         this.setBoneRotation('leftLowerArm', 0, -25, 0);
@@ -232,7 +251,6 @@ export class CharacterEngine {
         break;
 
       case 'wave':
-        // 手をふるポーズ（右手を上げる）
         this.setBoneRotation('leftUpperArm', 0, 0, -armDownDeg);
         this.setBoneRotation('leftLowerArm', 0, -10, -5);
         this.setBoneRotation('rightUpperArm', 0, 15, -30);
@@ -241,7 +259,6 @@ export class CharacterEngine {
         break;
 
       case 'armsCrossed':
-        // 腕組みポーズ
         this.setBoneRotation('leftUpperArm', 18, -32, -52);
         this.setBoneRotation('leftLowerArm', 0, -105, 12);
         this.setBoneRotation('rightUpperArm', 12, 32, 52);
@@ -252,7 +269,6 @@ export class CharacterEngine {
         break;
 
       case 'handsOnHips':
-        // 腰に手を当てる
         this.setBoneRotation('leftUpperArm', 0, -8, -44);
         this.setBoneRotation('leftLowerArm', 0, -78, -22);
         this.setBoneRotation('rightUpperArm', 0, 8, 44);
@@ -263,7 +279,6 @@ export class CharacterEngine {
         break;
 
       case 'guts':
-        // ガッツポーズ（右腕を曲げて握る）
         this.setBoneRotation('leftUpperArm', 0, 0, -armDownDeg);
         this.setBoneRotation('leftLowerArm', 0, -15, 0);
         this.setBoneRotation('rightUpperArm', -10, 28, 12);
@@ -281,7 +296,6 @@ export class CharacterEngine {
         break;
 
       case 'bow':
-        // お辞儀ポーズ
         this.setBoneRotation('spine', 18, 0, 0);
         this.setBoneRotation('chest', 14, 0, 0);
         this.setBoneRotation('neck', 8, 0, 0);
@@ -292,7 +306,6 @@ export class CharacterEngine {
         break;
 
       case 'lookBack':
-        // 振り返りポーズ
         this.setBoneRotation('hips', 0, -28, 0);
         this.setBoneRotation('spine', 0, 14, 0);
         this.setBoneRotation('chest', 0, 14, 0);
@@ -305,7 +318,6 @@ export class CharacterEngine {
         break;
 
       case 'peace':
-        // ピースポーズ
         this.setBoneRotation('leftUpperArm', 0, 0, -armDownDeg);
         this.setBoneRotation('leftLowerArm', 0, -10, -5);
         this.setBoneRotation('rightUpperArm', -10, 22, 18);
@@ -320,6 +332,14 @@ export class CharacterEngine {
         this.setBoneRotation('rightThumbProximal', 0, 35, 35);
         break;
     }
+
+    // 腕・手首の微調整オフセットを加算適用
+    this.addBoneRotationOffset('rightUpperArm', armOffsets.rightUpperArm);
+    this.addBoneRotationOffset('rightLowerArm', armOffsets.rightLowerArm);
+    this.addBoneRotationOffset('rightHand', armOffsets.rightHand);
+    this.addBoneRotationOffset('leftUpperArm', armOffsets.leftUpperArm);
+    this.addBoneRotationOffset('leftLowerArm', armOffsets.leftLowerArm);
+    this.addBoneRotationOffset('leftHand', armOffsets.leftHand);
   }
 
   public applyParams(params: ViewerParams): void {
@@ -329,7 +349,7 @@ export class CharacterEngine {
       this.skeletonHelper.visible = params.showSkeleton;
     }
 
-    this.applyPose(params.posePreset, params.armDownDeg);
+    this.applyPose(params.posePreset, params.armDownDeg, params.armOffsets);
 
     if (this.currentVrm?.expressionManager) {
       for (const [name, weight] of Object.entries(params.expressionWeights)) {

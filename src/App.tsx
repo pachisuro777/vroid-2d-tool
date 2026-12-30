@@ -1,8 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { CharacterEngine } from './three/CharacterEngine';
-import type { Export2DMode, ModelMetadata, PosePresetId, ViewerParams } from './types/character';
+import type {
+  ArmOffsets,
+  BoneOffset,
+  Export2DMode,
+  ModelMetadata,
+  PosePresetId,
+  ViewerParams,
+} from './types/character';
 
-/** VRM標準の表情名を日本語に変換（独自名はそのまま表示） */
 const EXPRESSION_LABELS: Record<string, string> = {
   happy: '笑顔',
   angry: '怒り',
@@ -20,7 +26,6 @@ const EXPRESSION_LABELS: Record<string, string> = {
   oh: '口：お',
 };
 
-/** ワンクリック表情プリセット定義（複合ブレンド対応） */
 interface ExpressionPreset {
   id: string;
   label: string;
@@ -39,6 +44,17 @@ const EXPRESSION_PRESETS: ExpressionPreset[] = [
   { id: 'shout', label: '叫び顔', weights: { angry: 0.75, surprised: 0.4, aa: 1.0 } },
 ];
 
+function createZeroArmOffsets(): ArmOffsets {
+  return {
+    rightUpperArm: { x: 0, y: 0, z: 0 },
+    rightLowerArm: { x: 0, y: 0, z: 0 },
+    rightHand: { x: 0, y: 0, z: 0 },
+    leftUpperArm: { x: 0, y: 0, z: 0 },
+    leftLowerArm: { x: 0, y: 0, z: 0 },
+    leftHand: { x: 0, y: 0, z: 0 },
+  };
+}
+
 function getExpressionLabel(name: string): string {
   return EXPRESSION_LABELS[name] ?? name;
 }
@@ -53,11 +69,13 @@ export function App() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [preview2D, setPreview2D] = useState<string | null>(null);
   const [activeExprPreset, setActiveExprPreset] = useState<string>('neutral');
+  const [editSide, setEditSide] = useState<'right' | 'left'>('right');
 
   const [params, setParams] = useState<ViewerParams>({
     showSkeleton: false,
     posePreset: 'relaxed',
     armDownDeg: 68,
+    armOffsets: createZeroArmOffsets(),
     expressionWeights: {},
     exportOptions: {
       pixelSize: 96,
@@ -112,6 +130,7 @@ export function App() {
       setParams((prev) => ({
         ...prev,
         posePreset: 'relaxed',
+        armOffsets: createZeroArmOffsets(),
         expressionWeights: initialExpressions,
       }));
       setStatusMessage(`読み込み完了：${meta.fileName}`);
@@ -154,7 +173,6 @@ export function App() {
     setStatusMessage('画像を「ダウンロード」フォルダに保存しました');
   };
 
-  /** ワンクリック表情プリセットを適用（モデルに存在する表情のみ安全に反映） */
   const applyExpressionPreset = (preset: ExpressionPreset) => {
     if (!metadata) return;
     const nextWeights: Record<string, number> = {};
@@ -165,6 +183,41 @@ export function App() {
     setParams((prev) => ({ ...prev, expressionWeights: nextWeights }));
   };
 
+  const updateArmOffset = (
+    boneKey: keyof ArmOffsets,
+    axis: keyof BoneOffset,
+    value: number
+  ) => {
+    setParams((prev) => ({
+      ...prev,
+      armOffsets: {
+        ...prev.armOffsets,
+        [boneKey]: {
+          ...prev.armOffsets[boneKey],
+          [axis]: value,
+        },
+      },
+    }));
+  };
+
+  const handleCopyArmOffsets = async () => {
+    const payload = {
+      posePreset: params.posePreset,
+      armDownDeg: params.armDownDeg,
+      armOffsets: params.armOffsets,
+    };
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(payload, null, 2));
+      setStatusMessage('現在の腕・手首の調整値をコピーしました');
+    } catch {
+      setStatusMessage('クリップボードへのコピーに失敗しました');
+    }
+  };
+
+  const upperKey: keyof ArmOffsets = editSide === 'right' ? 'rightUpperArm' : 'leftUpperArm';
+  const lowerKey: keyof ArmOffsets = editSide === 'right' ? 'rightLowerArm' : 'leftLowerArm';
+  const handKey: keyof ArmOffsets = editSide === 'right' ? 'rightHand' : 'leftHand';
+
   return (
     <div style={{ display: 'flex', width: '100vw', height: '100vh', overflow: 'hidden' }}>
       {/* 左側：3Dビューポート */}
@@ -174,7 +227,6 @@ export function App() {
         onDrop={handleDrop}
         style={{ flex: 1, position: 'relative' }}
       >
-        {/* モデル未読み込み時の案内 */}
         {!metadata && (
           <div
             style={{
@@ -206,7 +258,6 @@ export function App() {
           </div>
         )}
 
-        {/* 初心者向けカメラ操作バー（画面下部中央） */}
         {metadata && (
           <div
             style={{
@@ -243,7 +294,6 @@ export function App() {
           </div>
         )}
 
-        {/* 直近の2D出力プレビュー */}
         {preview2D && (
           <div
             style={{
@@ -294,7 +344,6 @@ export function App() {
           <div style={{ fontSize: 12, color: '#9ca3af', marginTop: 4 }}>{statusMessage}</div>
         </div>
 
-        {/* エラー時の案内 */}
         {errorMessage && (
           <div
             style={{
@@ -365,7 +414,6 @@ export function App() {
             </select>
           </div>
 
-          {/* ワンクリック表情プリセット */}
           {metadata && metadata.expressionNames.length > 0 && (
             <div style={{ marginTop: 4 }}>
               <div style={{ fontSize: 12, marginBottom: 6 }}>かんたん表情ボタン</div>
@@ -390,7 +438,6 @@ export function App() {
                 ))}
               </div>
 
-              {/* 細かい表情スライダー（折りたたみ） */}
               <details style={{ marginTop: 8, fontSize: 12 }}>
                 <summary style={{ cursor: 'pointer', color: '#cbd5e1' }}>
                   表情をスライダーで微調整する
@@ -503,8 +550,115 @@ export function App() {
 
         {/* 詳細設定（折りたたみ） */}
         <details style={{ fontSize: 12, color: '#cbd5e1', background: '#1e1e26', padding: 10, borderRadius: 6 }}>
-          <summary style={{ cursor: 'pointer', fontWeight: 'bold' }}>細かい設定（上級者向け）</summary>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 10 }}>
+          <summary style={{ cursor: 'pointer', fontWeight: 'bold' }}>細かい設定（腕・手首の微調整など）</summary>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 10 }}>
+            {/* 腕・手首の微調整セクション */}
+            <div style={{ padding: 8, background: '#16161c', borderRadius: 6, display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span style={{ fontWeight: 'bold', fontSize: 11, color: '#93c5fd' }}>腕・手首の角度微調整</span>
+                <div style={{ display: 'flex', gap: 4 }}>
+                  <button
+                    onClick={() => setParams((prev) => ({ ...prev, armOffsets: createZeroArmOffsets() }))}
+                    style={miniBtnStyle}
+                  >
+                    リセット
+                  </button>
+                  <button onClick={handleCopyArmOffsets} style={miniBtnStyle}>
+                    数値をコピー
+                  </button>
+                </div>
+              </div>
+
+              {/* 左右切り替え */}
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
+                <button
+                  onClick={() => setEditSide('right')}
+                  style={{
+                    padding: '5px',
+                    fontSize: 11,
+                    cursor: 'pointer',
+                    border: 'none',
+                    borderRadius: 4,
+                    color: '#fff',
+                    background: editSide === 'right' ? '#3b82f6' : '#2e2e38',
+                  }}
+                >
+                  右腕（画面の左）
+                </button>
+                <button
+                  onClick={() => setEditSide('left')}
+                  style={{
+                    padding: '5px',
+                    fontSize: 11,
+                    cursor: 'pointer',
+                    border: 'none',
+                    borderRadius: 4,
+                    color: '#fff',
+                    background: editSide === 'left' ? '#3b82f6' : '#2e2e38',
+                  }}
+                >
+                  左腕（画面の右）
+                </button>
+              </div>
+
+              {/* 上腕 */}
+              <div style={{ fontSize: 11, color: '#9ca3af', marginTop: 2 }}>上腕（肩の付け根）</div>
+              {(['x', 'y', 'z'] as const).map((axis) => (
+                <div key={`upper-${axis}`}>
+                  <label style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11 }}>
+                    <span>上腕 {axis.toUpperCase()}軸</span>
+                    <span>{params.armOffsets[upperKey][axis]}°</span>
+                  </label>
+                  <input
+                    type="range"
+                    min={-90}
+                    max={90}
+                    value={params.armOffsets[upperKey][axis]}
+                    onChange={(e) => updateArmOffset(upperKey, axis, Number(e.target.value))}
+                    style={{ width: '100%' }}
+                  />
+                </div>
+              ))}
+
+              {/* 前腕（肘） */}
+              <div style={{ fontSize: 11, color: '#9ca3af', marginTop: 2 }}>前腕（肘から先）</div>
+              {(['x', 'y', 'z'] as const).map((axis) => (
+                <div key={`lower-${axis}`}>
+                  <label style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11 }}>
+                    <span>前腕 {axis.toUpperCase()}軸</span>
+                    <span>{params.armOffsets[lowerKey][axis]}°</span>
+                  </label>
+                  <input
+                    type="range"
+                    min={-90}
+                    max={90}
+                    value={params.armOffsets[lowerKey][axis]}
+                    onChange={(e) => updateArmOffset(lowerKey, axis, Number(e.target.value))}
+                    style={{ width: '100%' }}
+                  />
+                </div>
+              ))}
+
+              {/* 手首 */}
+              <div style={{ fontSize: 11, color: '#9ca3af', marginTop: 2 }}>手首</div>
+              {(['x', 'y', 'z'] as const).map((axis) => (
+                <div key={`hand-${axis}`}>
+                  <label style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11 }}>
+                    <span>手首 {axis.toUpperCase()}軸</span>
+                    <span>{params.armOffsets[handKey][axis]}°</span>
+                  </label>
+                  <input
+                    type="range"
+                    min={-90}
+                    max={90}
+                    value={params.armOffsets[handKey][axis]}
+                    onChange={(e) => updateArmOffset(handKey, axis, Number(e.target.value))}
+                    style={{ width: '100%' }}
+                  />
+                </div>
+              ))}
+            </div>
+
             <div>
               <label style={{ display: 'flex', justifyContent: 'space-between' }}>
                 <span>腕の下げ角度（立ち・歩き等）</span>
@@ -577,6 +731,16 @@ const camBtnStyle: React.CSSProperties = {
   borderRadius: 999,
   padding: '5px 10px',
   fontSize: 12,
+  cursor: 'pointer',
+};
+
+const miniBtnStyle: React.CSSProperties = {
+  background: '#2e2e38',
+  color: '#e2e8f0',
+  border: '1px solid #475569',
+  borderRadius: 4,
+  padding: '2px 6px',
+  fontSize: 10,
   cursor: 'pointer',
 };
 
