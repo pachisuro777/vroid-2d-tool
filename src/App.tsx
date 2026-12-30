@@ -1,10 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { CharacterEngine } from './three/CharacterEngine';
 import type {
-  ArmOffsets,
   BoneOffset,
   Export2DMode,
   ModelMetadata,
+  PoseOffsets,
   PosePresetId,
   ViewerParams,
 } from './types/character';
@@ -44,7 +44,7 @@ const EXPRESSION_PRESETS: ExpressionPreset[] = [
   { id: 'shout', label: '叫び顔', weights: { angry: 0.75, surprised: 0.4, aa: 1.0 } },
 ];
 
-function createZeroArmOffsets(): ArmOffsets {
+function createZeroPoseOffsets(): PoseOffsets {
   return {
     rightUpperArm: { x: 0, y: 0, z: 0 },
     rightLowerArm: { x: 0, y: 0, z: 0 },
@@ -52,12 +52,21 @@ function createZeroArmOffsets(): ArmOffsets {
     leftUpperArm: { x: 0, y: 0, z: 0 },
     leftLowerArm: { x: 0, y: 0, z: 0 },
     leftHand: { x: 0, y: 0, z: 0 },
+    head: { x: 0, y: 0, z: 0 },
+    neck: { x: 0, y: 0, z: 0 },
+    spine: { x: 0, y: 0, z: 0 },
   };
 }
 
 function getExpressionLabel(name: string): string {
   return EXPRESSION_LABELS[name] ?? name;
 }
+
+const BODY_AXIS_LABELS: Record<keyof BoneOffset, string> = {
+  x: 'X軸（うなずき・前傾）',
+  y: 'Y軸（左右向き・ひねり）',
+  z: 'Z軸（横傾き）',
+};
 
 export function App() {
   const viewportRef = useRef<HTMLDivElement | null>(null);
@@ -69,13 +78,13 @@ export function App() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [preview2D, setPreview2D] = useState<string | null>(null);
   const [activeExprPreset, setActiveExprPreset] = useState<string>('neutral');
-  const [editSide, setEditSide] = useState<'right' | 'left'>('right');
+  const [editPartTab, setEditPartTab] = useState<'right' | 'left' | 'body'>('right');
 
   const [params, setParams] = useState<ViewerParams>({
     showSkeleton: false,
     posePreset: 'relaxed',
     armDownDeg: 68,
-    armOffsets: createZeroArmOffsets(),
+    poseOffsets: createZeroPoseOffsets(),
     expressionWeights: {},
     exportOptions: {
       pixelSize: 96,
@@ -130,7 +139,7 @@ export function App() {
       setParams((prev) => ({
         ...prev,
         posePreset: 'relaxed',
-        armOffsets: createZeroArmOffsets(),
+        poseOffsets: createZeroPoseOffsets(),
         expressionWeights: initialExpressions,
       }));
       setStatusMessage(`読み込み完了：${meta.fileName}`);
@@ -183,40 +192,40 @@ export function App() {
     setParams((prev) => ({ ...prev, expressionWeights: nextWeights }));
   };
 
-  const updateArmOffset = (
-    boneKey: keyof ArmOffsets,
+  const updatePoseOffset = (
+    boneKey: keyof PoseOffsets,
     axis: keyof BoneOffset,
     value: number
   ) => {
     setParams((prev) => ({
       ...prev,
-      armOffsets: {
-        ...prev.armOffsets,
+      poseOffsets: {
+        ...prev.poseOffsets,
         [boneKey]: {
-          ...prev.armOffsets[boneKey],
+          ...prev.poseOffsets[boneKey],
           [axis]: value,
         },
       },
     }));
   };
 
-  const handleCopyArmOffsets = async () => {
+  const handleCopyPoseOffsets = async () => {
     const payload = {
       posePreset: params.posePreset,
       armDownDeg: params.armDownDeg,
-      armOffsets: params.armOffsets,
+      poseOffsets: params.poseOffsets,
     };
     try {
       await navigator.clipboard.writeText(JSON.stringify(payload, null, 2));
-      setStatusMessage('現在の腕・手首の調整値をコピーしました');
+      setStatusMessage('現在の角度調整値をコピーしました');
     } catch {
       setStatusMessage('クリップボードへのコピーに失敗しました');
     }
   };
 
-  const upperKey: keyof ArmOffsets = editSide === 'right' ? 'rightUpperArm' : 'leftUpperArm';
-  const lowerKey: keyof ArmOffsets = editSide === 'right' ? 'rightLowerArm' : 'leftLowerArm';
-  const handKey: keyof ArmOffsets = editSide === 'right' ? 'rightHand' : 'leftHand';
+  const upperKey: keyof PoseOffsets = editPartTab === 'right' ? 'rightUpperArm' : 'leftUpperArm';
+  const lowerKey: keyof PoseOffsets = editPartTab === 'right' ? 'rightLowerArm' : 'leftLowerArm';
+  const handKey: keyof PoseOffsets = editPartTab === 'right' ? 'rightHand' : 'leftHand';
 
   return (
     <div style={{ display: 'flex', width: '100vw', height: '100vh', overflow: 'hidden' }}>
@@ -550,113 +559,190 @@ export function App() {
 
         {/* 詳細設定（折りたたみ） */}
         <details style={{ fontSize: 12, color: '#cbd5e1', background: '#1e1e26', padding: 10, borderRadius: 6 }}>
-          <summary style={{ cursor: 'pointer', fontWeight: 'bold' }}>細かい設定（腕・手首の微調整など）</summary>
+          <summary style={{ cursor: 'pointer', fontWeight: 'bold' }}>細かい設定（腕・手首・頭・首・腰の微調整）</summary>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 10 }}>
-            {/* 腕・手首の微調整セクション */}
+            {/* 角度微調整セクション */}
             <div style={{ padding: 8, background: '#16161c', borderRadius: 6, display: 'flex', flexDirection: 'column', gap: 8 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ fontWeight: 'bold', fontSize: 11, color: '#93c5fd' }}>腕・手首の角度微調整</span>
+                <span style={{ fontWeight: 'bold', fontSize: 11, color: '#93c5fd' }}>ポーズ角度の微調整</span>
                 <div style={{ display: 'flex', gap: 4 }}>
                   <button
-                    onClick={() => setParams((prev) => ({ ...prev, armOffsets: createZeroArmOffsets() }))}
+                    onClick={() => setParams((prev) => ({ ...prev, poseOffsets: createZeroPoseOffsets() }))}
                     style={miniBtnStyle}
                   >
                     リセット
                   </button>
-                  <button onClick={handleCopyArmOffsets} style={miniBtnStyle}>
+                  <button onClick={handleCopyPoseOffsets} style={miniBtnStyle}>
                     数値をコピー
                   </button>
                 </div>
               </div>
 
-              {/* 左右切り替え */}
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
+              {/* 3タブ切り替え */}
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 4 }}>
                 <button
-                  onClick={() => setEditSide('right')}
+                  onClick={() => setEditPartTab('right')}
                   style={{
-                    padding: '5px',
-                    fontSize: 11,
+                    padding: '5px 2px',
+                    fontSize: 10,
                     cursor: 'pointer',
                     border: 'none',
                     borderRadius: 4,
                     color: '#fff',
-                    background: editSide === 'right' ? '#3b82f6' : '#2e2e38',
+                    background: editPartTab === 'right' ? '#3b82f6' : '#2e2e38',
                   }}
                 >
-                  右腕（画面の左）
+                  右腕(画面左)
                 </button>
                 <button
-                  onClick={() => setEditSide('left')}
+                  onClick={() => setEditPartTab('left')}
                   style={{
-                    padding: '5px',
-                    fontSize: 11,
+                    padding: '5px 2px',
+                    fontSize: 10,
                     cursor: 'pointer',
                     border: 'none',
                     borderRadius: 4,
                     color: '#fff',
-                    background: editSide === 'left' ? '#3b82f6' : '#2e2e38',
+                    background: editPartTab === 'left' ? '#3b82f6' : '#2e2e38',
                   }}
                 >
-                  左腕（画面の右）
+                  左腕(画面右)
+                </button>
+                <button
+                  onClick={() => setEditPartTab('body')}
+                  style={{
+                    padding: '5px 2px',
+                    fontSize: 10,
+                    cursor: 'pointer',
+                    border: 'none',
+                    borderRadius: 4,
+                    color: '#fff',
+                    background: editPartTab === 'body' ? '#3b82f6' : '#2e2e38',
+                  }}
+                >
+                  頭・首・腰
                 </button>
               </div>
 
-              {/* 上腕 */}
-              <div style={{ fontSize: 11, color: '#9ca3af', marginTop: 2 }}>上腕（肩の付け根）</div>
-              {(['x', 'y', 'z'] as const).map((axis) => (
-                <div key={`upper-${axis}`}>
-                  <label style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11 }}>
-                    <span>上腕 {axis.toUpperCase()}軸</span>
-                    <span>{params.armOffsets[upperKey][axis]}°</span>
-                  </label>
-                  <input
-                    type="range"
-                    min={-90}
-                    max={90}
-                    value={params.armOffsets[upperKey][axis]}
-                    onChange={(e) => updateArmOffset(upperKey, axis, Number(e.target.value))}
-                    style={{ width: '100%' }}
-                  />
-                </div>
-              ))}
+              {editPartTab !== 'body' ? (
+                <>
+                  {/* 上腕 */}
+                  <div style={{ fontSize: 11, color: '#9ca3af', marginTop: 2 }}>上腕（肩の付け根）</div>
+                  {(['x', 'y', 'z'] as const).map((axis) => (
+                    <div key={`upper-${axis}`}>
+                      <label style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11 }}>
+                        <span>上腕 {axis.toUpperCase()}軸</span>
+                        <span>{params.poseOffsets[upperKey][axis]}°</span>
+                      </label>
+                      <input
+                        type="range"
+                        min={-90}
+                        max={90}
+                        value={params.poseOffsets[upperKey][axis]}
+                        onChange={(e) => updatePoseOffset(upperKey, axis, Number(e.target.value))}
+                        style={{ width: '100%' }}
+                      />
+                    </div>
+                  ))}
 
-              {/* 前腕（肘） */}
-              <div style={{ fontSize: 11, color: '#9ca3af', marginTop: 2 }}>前腕（肘から先）</div>
-              {(['x', 'y', 'z'] as const).map((axis) => (
-                <div key={`lower-${axis}`}>
-                  <label style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11 }}>
-                    <span>前腕 {axis.toUpperCase()}軸</span>
-                    <span>{params.armOffsets[lowerKey][axis]}°</span>
-                  </label>
-                  <input
-                    type="range"
-                    min={-90}
-                    max={90}
-                    value={params.armOffsets[lowerKey][axis]}
-                    onChange={(e) => updateArmOffset(lowerKey, axis, Number(e.target.value))}
-                    style={{ width: '100%' }}
-                  />
-                </div>
-              ))}
+                  {/* 前腕（肘） */}
+                  <div style={{ fontSize: 11, color: '#9ca3af', marginTop: 2 }}>前腕（肘から先）</div>
+                  {(['x', 'y', 'z'] as const).map((axis) => (
+                    <div key={`lower-${axis}`}>
+                      <label style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11 }}>
+                        <span>前腕 {axis.toUpperCase()}軸</span>
+                        <span>{params.poseOffsets[lowerKey][axis]}°</span>
+                      </label>
+                      <input
+                        type="range"
+                        min={-90}
+                        max={90}
+                        value={params.poseOffsets[lowerKey][axis]}
+                        onChange={(e) => updatePoseOffset(lowerKey, axis, Number(e.target.value))}
+                        style={{ width: '100%' }}
+                      />
+                    </div>
+                  ))}
 
-              {/* 手首 */}
-              <div style={{ fontSize: 11, color: '#9ca3af', marginTop: 2 }}>手首</div>
-              {(['x', 'y', 'z'] as const).map((axis) => (
-                <div key={`hand-${axis}`}>
-                  <label style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11 }}>
-                    <span>手首 {axis.toUpperCase()}軸</span>
-                    <span>{params.armOffsets[handKey][axis]}°</span>
-                  </label>
-                  <input
-                    type="range"
-                    min={-90}
-                    max={90}
-                    value={params.armOffsets[handKey][axis]}
-                    onChange={(e) => updateArmOffset(handKey, axis, Number(e.target.value))}
-                    style={{ width: '100%' }}
-                  />
-                </div>
-              ))}
+                  {/* 手首 */}
+                  <div style={{ fontSize: 11, color: '#9ca3af', marginTop: 2 }}>手首</div>
+                  {(['x', 'y', 'z'] as const).map((axis) => (
+                    <div key={`hand-${axis}`}>
+                      <label style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11 }}>
+                        <span>手首 {axis.toUpperCase()}軸</span>
+                        <span>{params.poseOffsets[handKey][axis]}°</span>
+                      </label>
+                      <input
+                        type="range"
+                        min={-90}
+                        max={90}
+                        value={params.poseOffsets[handKey][axis]}
+                        onChange={(e) => updatePoseOffset(handKey, axis, Number(e.target.value))}
+                        style={{ width: '100%' }}
+                      />
+                    </div>
+                  ))}
+                </>
+              ) : (
+                <>
+                  {/* 頭 */}
+                  <div style={{ fontSize: 11, color: '#9ca3af', marginTop: 2 }}>頭（head）</div>
+                  {(['x', 'y', 'z'] as const).map((axis) => (
+                    <div key={`head-${axis}`}>
+                      <label style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11 }}>
+                        <span>{BODY_AXIS_LABELS[axis]}</span>
+                        <span>{params.poseOffsets.head[axis]}°</span>
+                      </label>
+                      <input
+                        type="range"
+                        min={-45}
+                        max={45}
+                        value={params.poseOffsets.head[axis]}
+                        onChange={(e) => updatePoseOffset('head', axis, Number(e.target.value))}
+                        style={{ width: '100%' }}
+                      />
+                    </div>
+                  ))}
+
+                  {/* 首 */}
+                  <div style={{ fontSize: 11, color: '#9ca3af', marginTop: 2 }}>首（neck）</div>
+                  {(['x', 'y', 'z'] as const).map((axis) => (
+                    <div key={`neck-${axis}`}>
+                      <label style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11 }}>
+                        <span>{BODY_AXIS_LABELS[axis]}</span>
+                        <span>{params.poseOffsets.neck[axis]}°</span>
+                      </label>
+                      <input
+                        type="range"
+                        min={-45}
+                        max={45}
+                        value={params.poseOffsets.neck[axis]}
+                        onChange={(e) => updatePoseOffset('neck', axis, Number(e.target.value))}
+                        style={{ width: '100%' }}
+                      />
+                    </div>
+                  ))}
+
+                  {/* 腰（背骨） */}
+                  <div style={{ fontSize: 11, color: '#9ca3af', marginTop: 2 }}>腰・上半身（spine）</div>
+                  {(['x', 'y', 'z'] as const).map((axis) => (
+                    <div key={`spine-${axis}`}>
+                      <label style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11 }}>
+                        <span>{BODY_AXIS_LABELS[axis]}</span>
+                        <span>{params.poseOffsets.spine[axis]}°</span>
+                      </label>
+                      <input
+                        type="range"
+                        min={-45}
+                        max={45}
+                        value={params.poseOffsets.spine[axis]}
+                        onChange={(e) => updatePoseOffset('spine', axis, Number(e.target.value))}
+                        style={{ width: '100%' }}
+                      />
+                    </div>
+                  ))}
+                </>
+              )}
             </div>
 
             <div>

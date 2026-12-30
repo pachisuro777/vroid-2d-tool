@@ -4,11 +4,11 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
 import type { VRM, VRMHumanBoneName } from '@pixiv/three-vrm';
 import type {
-  ArmOffsets,
   BoneOffset,
   Export2DMode,
   Export2DOptions,
   ModelMetadata,
+  PoseOffsets,
   PosePresetId,
   ViewerParams,
 } from '../types/character';
@@ -221,7 +221,7 @@ export class CharacterEngine {
     node.rotation.z += THREE.MathUtils.degToRad(offset.z * signXZ);
   }
 
-  private applyPose(preset: PosePresetId, armDownDeg: number, armOffsets: ArmOffsets): void {
+  private applyPose(preset: PosePresetId, armDownDeg: number, poseOffsets: PoseOffsets): void {
     if (!this.currentVrm?.humanoid) return;
     this.currentVrm.humanoid.resetNormalizedPose();
 
@@ -333,13 +333,16 @@ export class CharacterEngine {
         break;
     }
 
-    // 腕・手首の微調整オフセットを加算適用
-    this.addBoneRotationOffset('rightUpperArm', armOffsets.rightUpperArm);
-    this.addBoneRotationOffset('rightLowerArm', armOffsets.rightLowerArm);
-    this.addBoneRotationOffset('rightHand', armOffsets.rightHand);
-    this.addBoneRotationOffset('leftUpperArm', armOffsets.leftUpperArm);
-    this.addBoneRotationOffset('leftLowerArm', armOffsets.leftLowerArm);
-    this.addBoneRotationOffset('leftHand', armOffsets.leftHand);
+    // 腕・手首・頭・首・腰の微調整オフセットを加算適用
+    this.addBoneRotationOffset('rightUpperArm', poseOffsets.rightUpperArm);
+    this.addBoneRotationOffset('rightLowerArm', poseOffsets.rightLowerArm);
+    this.addBoneRotationOffset('rightHand', poseOffsets.rightHand);
+    this.addBoneRotationOffset('leftUpperArm', poseOffsets.leftUpperArm);
+    this.addBoneRotationOffset('leftLowerArm', poseOffsets.leftLowerArm);
+    this.addBoneRotationOffset('leftHand', poseOffsets.leftHand);
+    this.addBoneRotationOffset('head', poseOffsets.head);
+    this.addBoneRotationOffset('neck', poseOffsets.neck);
+    this.addBoneRotationOffset('spine', poseOffsets.spine);
   }
 
   public applyParams(params: ViewerParams): void {
@@ -349,7 +352,7 @@ export class CharacterEngine {
       this.skeletonHelper.visible = params.showSkeleton;
     }
 
-    this.applyPose(params.posePreset, params.armDownDeg, params.armOffsets);
+    this.applyPose(params.posePreset, params.armDownDeg, params.poseOffsets);
 
     if (this.currentVrm?.expressionManager) {
       for (const [name, weight] of Object.entries(params.expressionWeights)) {

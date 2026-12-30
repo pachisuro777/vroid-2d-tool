@@ -18,13 +18,16 @@ export interface BoneOffset {
   z: number;
 }
 
-export interface ArmOffsets {
+export interface PoseOffsets {
   rightUpperArm: BoneOffset;
   rightLowerArm: BoneOffset;
   rightHand: BoneOffset;
   leftUpperArm: BoneOffset;
   leftLowerArm: BoneOffset;
   leftHand: BoneOffset;
+  head: BoneOffset;
+  neck: BoneOffset;
+  spine: BoneOffset;
 }
 
 export interface Export2DOptions {
@@ -46,7 +49,7 @@ export interface ViewerParams {
   showSkeleton: boolean;
   posePreset: PosePresetId;
   armDownDeg: number; // 腕の下げ角度の微調整 (20 ~ 82度)
-  armOffsets: ArmOffsets;
+  poseOffsets: PoseOffsets;
   expressionWeights: Record<string, number>;
   exportOptions: Export2DOptions;
 }
