@@ -261,13 +261,13 @@ export class CharacterEngine {
         break;
 
       case 'relaxed':
-        // 自然な立ちポーズ
+        // 自然な立ちポーズ（脚をわずかに外へ開く）
         this.setBoneRotation('leftUpperArm', 0, 0, -armDownDeg);
         this.setBoneRotation('rightUpperArm', 0, 0, armDownDeg);
         this.setBoneRotation('leftLowerArm', 0, -10, -5);
         this.setBoneRotation('rightLowerArm', 0, 10, 5);
-        this.setBoneRotation('leftUpperLeg', 0, 0, -2);
-        this.setBoneRotation('rightUpperLeg', 0, 0, 2);
+        this.setBoneRotation('leftUpperLeg', 0, 0, 2);
+        this.setBoneRotation('rightUpperLeg', 0, 0, -2);
         break;
 
       case 'walk':
@@ -294,7 +294,7 @@ export class CharacterEngine {
         break;
 
       case 'armsCrossed':
-        // 腕組みポーズ（左右の前後・上下差を広げて貫通を軽減）
+        // 腕組みポーズ（左右の前後・上下差を広げて貫通を軽減、脚は外へ開く）
         this.setBoneRotation('leftUpperArm', 22, -38, -48);
         this.setBoneRotation('leftLowerArm', 0, -102, 18);
         this.setBoneRotation('leftHand', 0, 0, -15);
@@ -302,12 +302,12 @@ export class CharacterEngine {
         this.setBoneRotation('rightLowerArm', 0, 108, -26);
         this.setBoneRotation('rightHand', 0, 0, 15);
         this.setBoneRotation('chest', -3, 0, 0);
-        this.setBoneRotation('leftUpperLeg', 0, 0, -3);
-        this.setBoneRotation('rightUpperLeg', 0, 0, 3);
+        this.setBoneRotation('leftUpperLeg', 0, 0, 3);
+        this.setBoneRotation('rightUpperLeg', 0, 0, -3);
         break;
 
       case 'handsOnHips':
-        // 腰に手を当てる（手首を外側へ返して体への刺さりを軽減）
+        // 腰に手を当てる（手首を外側へ返して体への刺さりを軽減、脚は外へ開く）
         this.setBoneRotation('leftUpperArm', -10, -12, -38);
         this.setBoneRotation('leftLowerArm', 0, -68, -18);
         this.setBoneRotation('leftHand', 0, 0, 35);
@@ -315,8 +315,8 @@ export class CharacterEngine {
         this.setBoneRotation('rightLowerArm', 0, 68, 18);
         this.setBoneRotation('rightHand', 0, 0, -35);
         this.setBoneRotation('chest', -4, 0, 0);
-        this.setBoneRotation('leftUpperLeg', 0, 0, -4);
-        this.setBoneRotation('rightUpperLeg', 0, 0, 4);
+        this.setBoneRotation('leftUpperLeg', 0, 0, 4);
+        this.setBoneRotation('rightUpperLeg', 0, 0, -4);
         break;
 
       case 'guts':
