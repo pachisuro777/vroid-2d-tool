@@ -1,0 +1,293 @@
+import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
+import type { VRM, VRMHumanBoneName } from '@pixiv/three-vrm';
+import type { Export2DMode, Export2DOptions, ModelMetadata, PosePresetId, ViewerParams } from '../types/character';
+import { renderTo2DDataURL } from './export2D';
+
+export class CharacterEngine {
+  private container: HTMLElement;
+  private scene: THREE.Scene;
+  private camera: THREE.PerspectiveCamera;
+  private renderer: THREE.WebGLRenderer;
+  private controls: OrbitControls;
+  private gridHelper: THREE.GridHelper;
+  private clock = new THREE.Clock();
+  private animationFrameId = 0;
+
+  private characterRoot: THREE.Object3D | null = null;
+  private currentVrm: VRM | null = null;
+  private skeletonHelper: THREE.SkeletonHelper | null = null;
+  private loader = new GLTFLoader();
+
+  constructor(container: HTMLElement) {
+    this.container = container;
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color('#22242c');
+
+    this.loader.register((parser) => new VRMLoaderPlugin(parser));
+
+    const width = container.clientWidth || 800;
+    const height = container.clientHeight || 600;
+
+    this.camera = new THREE.PerspectiveCamera(35, width / height, 0.05, 100);
+    this.camera.position.set(0, 1.2, 3.0);
+
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      alpha: true,
+      preserveDrawingBuffer: true,
+    });
+    this.renderer.setSize(width, height);
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.NoToneMapping;
+    container.appendChild(this.renderer.domElement);
+
+    this.controls = new OrbitControls(this.camera, this.renderer.domElement);
+    this.controls.target.set(0, 0.9, 0);
+    this.controls.enableDamping = true;
+    this.controls.update();
+
+    const hemiLight = new THREE.HemisphereLight(0xffffff, 0x888899, 1.1);
+    hemiLight.position.set(0, 5, 0);
+    this.scene.add(hemiLight);
+
+    const dirLight = new THREE.DirectionalLight(0xffffff, 1.4);
+    dirLight.position.set(1.5, 3.0, 2.5);
+    this.scene.add(dirLight);
+
+    this.gridHelper = new THREE.GridHelper(6, 12, 0x555566, 0x333340);
+    this.scene.add(this.gridHelper);
+
+    window.addEventListener('resize', this.handleResize);
+    this.animate();
+  }
+
+  public async loadFromFile(file: File): Promise<ModelMetadata> {
+    const arrayBuffer = await file.arrayBuffer();
+    return new Promise((resolve, reject) => {
+      this.loader.parse(
+        arrayBuffer,
+        '',
+        (gltf) => {
+          const vrm = (gltf.userData.vrm as VRM | undefined) ?? null;
+          if (vrm) {
+            VRMUtils.rotateVRM0(vrm);
+            vrm.scene.traverse((obj) => {
+              obj.frustumCulled = false;
+            });
+            const meta = this.setCharacterModel(vrm.scene, vrm, file.name);
+            resolve(meta);
+          } else {
+            const meta = this.setCharacterModel(gltf.scene, null, file.name);
+            resolve(meta);
+          }
+        },
+        (error) => reject(error)
+      );
+    });
+  }
+
+  private setCharacterModel(object: THREE.Object3D, vrm: VRM | null, fileName: string): ModelMetadata {
+    if (this.characterRoot) {
+      this.scene.remove(this.characterRoot);
+      if (this.currentVrm) {
+        VRMUtils.deepDispose(this.currentVrm.scene);
+      }
+    }
+    if (this.skeletonHelper) {
+      this.scene.remove(this.skeletonHelper);
+      this.skeletonHelper = null;
+    }
+
+    this.currentVrm = vrm;
+    this.characterRoot = object;
+    this.scene.add(this.characterRoot);
+
+    const morphSet = new Set<string>();
+    let meshCount = 0;
+    let boneCount = 0;
+
+    this.characterRoot.traverse((child) => {
+      if ((child as THREE.Bone).isBone) boneCount++;
+      if ((child as THREE.Mesh).isMesh) {
+        meshCount++;
+        const mesh = child as THREE.Mesh;
+        if (mesh.morphTargetDictionary) {
+          Object.keys(mesh.morphTargetDictionary).forEach((name) => morphSet.add(name));
+        }
+      }
+    });
+
+    if (boneCount > 0) {
+      this.skeletonHelper = new THREE.SkeletonHelper(this.characterRoot);
+      this.skeletonHelper.visible = false;
+      this.scene.add(this.skeletonHelper);
+    }
+
+    const expressionNames = vrm?.expressionManager
+      ? vrm.expressionManager.expressions.map((e) => e.expressionName)
+      : [];
+
+    this.focusCamera('full');
+
+    return {
+      fileName,
+      isVrm: Boolean(vrm),
+      meshCount,
+      boneCount,
+      expressionNames,
+      morphNames: Array.from(morphSet),
+    };
+  }
+
+  public focusCamera(targetMode: 'full' | 'face'): void {
+    if (!this.characterRoot) return;
+
+    const box = new THREE.Box3().setFromObject(this.characterRoot);
+    const size = box.getSize(new THREE.Vector3());
+    const center = box.getCenter(new THREE.Vector3());
+    const height = Math.max(size.y, 0.5);
+
+    if (targetMode === 'face') {
+      const faceY = box.max.y - height * 0.12;
+      this.controls.target.set(center.x, faceY, center.z);
+      this.camera.position.set(center.x, faceY, center.z + height * 0.55);
+    } else {
+      const fovRad = THREE.MathUtils.degToRad(this.camera.fov);
+      const dist = (height / (2 * Math.tan(fovRad / 2))) * 1.25;
+      this.controls.target.set(center.x, center.y, center.z);
+      this.camera.position.set(center.x, center.y + height * 0.05, center.z + dist);
+    }
+    this.controls.update();
+  }
+
+  /**
+   * ボタン操作用：キャラクターの周囲を水平方向に回転
+   */
+  public rotateCamera(deltaDeg: number): void {
+    const offset = this.camera.position.clone().sub(this.controls.target);
+    offset.applyAxisAngle(new THREE.Vector3(0, 1, 0), THREE.MathUtils.degToRad(deltaDeg));
+    this.camera.position.copy(this.controls.target).add(offset);
+    this.controls.update();
+  }
+
+  /**
+   * ボタン操作用：拡大（< 1.0）または縮小（> 1.0）
+   */
+  public zoomCamera(scaleFactor: number): void {
+    const offset = this.camera.position.clone().sub(this.controls.target);
+    const nextLength = THREE.MathUtils.clamp(offset.length() * scaleFactor, 0.4, 10.0);
+    offset.setLength(nextLength);
+    this.camera.position.copy(this.controls.target).add(offset);
+    this.controls.update();
+  }
+
+  private setBoneRotation(boneName: VRMHumanBoneName, xDeg: number, yDeg: number, zDeg: number): void {
+    const node = this.currentVrm?.humanoid?.getNormalizedBoneNode(boneName);
+    if (!node) return;
+    node.rotation.set(
+      THREE.MathUtils.degToRad(xDeg),
+      THREE.MathUtils.degToRad(yDeg),
+      THREE.MathUtils.degToRad(zDeg)
+    );
+  }
+
+  private applyPose(preset: PosePresetId, armDownDeg: number): void {
+    if (!this.currentVrm?.humanoid) return;
+    this.currentVrm.humanoid.resetNormalizedPose();
+
+    if (preset === 'tpose') return;
+
+    if (preset === 'relaxed') {
+      this.setBoneRotation('leftUpperArm', 0, 0, -armDownDeg);
+      this.setBoneRotation('rightUpperArm', 0, 0, armDownDeg);
+      this.setBoneRotation('leftLowerArm', 0, 8, -5);
+      this.setBoneRotation('rightLowerArm', 0, -8, 5);
+      this.setBoneRotation('leftUpperLeg', 0, 0, -2);
+      this.setBoneRotation('rightUpperLeg', 0, 0, 2);
+    } else if (preset === 'walk') {
+      this.setBoneRotation('leftUpperArm', 20, 0, -armDownDeg);
+      this.setBoneRotation('rightUpperArm', -20, 0, armDownDeg);
+      this.setBoneRotation('leftLowerArm', 0, 20, 0);
+      this.setBoneRotation('rightLowerArm', 0, -25, 0);
+      this.setBoneRotation('leftUpperLeg', -18, 0, 0);
+      this.setBoneRotation('leftLowerLeg', 15, 0, 0);
+      this.setBoneRotation('rightUpperLeg', 18, 0, 0);
+      this.setBoneRotation('rightLowerLeg', 22, 0, 0);
+      this.setBoneRotation('spine', 4, 0, 0);
+    } else if (preset === 'wave') {
+      this.setBoneRotation('leftUpperArm', 0, 0, -armDownDeg);
+      this.setBoneRotation('rightUpperArm', -20, 0, -35);
+      this.setBoneRotation('rightLowerArm', 0, -80, 0);
+      this.setBoneRotation('head', 0, 5, -5);
+    }
+  }
+
+  public applyParams(params: ViewerParams): void {
+    if (!this.characterRoot) return;
+
+    if (this.skeletonHelper) {
+      this.skeletonHelper.visible = params.showSkeleton;
+    }
+
+    this.applyPose(params.posePreset, params.armDownDeg);
+
+    if (this.currentVrm?.expressionManager) {
+      for (const [name, weight] of Object.entries(params.expressionWeights)) {
+        this.currentVrm.expressionManager.setValue(name, weight);
+      }
+    }
+  }
+
+  public export2D(mode: Export2DMode, options: Export2DOptions): string {
+    const prevGrid = this.gridHelper.visible;
+    const prevSkel = this.skeletonHelper?.visible ?? false;
+
+    this.gridHelper.visible = false;
+    if (this.skeletonHelper) this.skeletonHelper.visible = false;
+
+    try {
+      return renderTo2DDataURL(this.renderer, this.scene, this.camera, mode, options);
+    } finally {
+      this.gridHelper.visible = prevGrid;
+      if (this.skeletonHelper) this.skeletonHelper.visible = prevSkel;
+    }
+  }
+
+  private handleResize = (): void => {
+    const width = this.container.clientWidth;
+    const height = this.container.clientHeight;
+    if (width === 0 || height === 0) return;
+    this.camera.aspect = width / height;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(width, height);
+  };
+
+  private animate = (): void => {
+    this.animationFrameId = requestAnimationFrame(this.animate);
+    const delta = this.clock.getDelta();
+
+    if (this.currentVrm) {
+      this.currentVrm.update(delta);
+    }
+
+    this.controls.update();
+    this.renderer.render(this.scene, this.camera);
+  };
+
+  public dispose(): void {
+    cancelAnimationFrame(this.animationFrameId);
+    window.removeEventListener('resize', this.handleResize);
+    if (this.currentVrm) {
+      VRMUtils.deepDispose(this.currentVrm.scene);
+    }
+    this.controls.dispose();
+    this.renderer.dispose();
+    if (this.renderer.domElement.parentElement === this.container) {
+      this.container.removeChild(this.renderer.domElement);
+    }
+  }
+}
