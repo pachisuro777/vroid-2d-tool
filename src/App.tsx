@@ -965,10 +965,17 @@ export function App() {
 
           <div>
             <label style={{ fontSize: 12, display: 'block', marginBottom: 4 }}>ポーズ（10種類）</label>
-            <select
+           <select
               disabled={!metadata?.isVrm}
               value={params.posePreset}
-              onChange={(e) => setParams({ ...params, posePreset: e.target.value as PosePresetId })}
+              onChange={(e) => {
+                setActiveMyPoseId(null);
+                setParams((prev) => ({
+                  ...prev,
+                  posePreset: e.target.value as PosePresetId,
+                  poseOffsets: createZeroPoseOffsets(),
+                }));
+              }}
               style={{ width: '100%', padding: 6, fontSize: 13, borderRadius: 4 }}
             >
               <option value="relaxed">自然な立ちポーズ</option>
