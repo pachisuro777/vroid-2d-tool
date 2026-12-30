@@ -221,6 +221,10 @@ export class CharacterEngine {
     this.dirLight.position.set(Math.sin(rad) * radius, 3.0, Math.cos(rad) * radius);
   }
 
+  /**
+   * VRM 1.0 座標系（+Z正面 / +X左 / +Y上）を基準にボーン回転を適用。
+   * VRM 0.x モデルの場合はローカルの X軸・Z軸 が反転しているため自動で符号補正を行う。
+   */
   private setBoneRotation(boneName: VRMHumanBoneName, xDeg: number, yDeg: number, zDeg: number): void {
     const node = this.currentVrm?.humanoid?.getNormalizedBoneNode(boneName);
     if (!node) return;
@@ -257,6 +261,7 @@ export class CharacterEngine {
         break;
 
       case 'relaxed':
+        // 自然な立ちポーズ
         this.setBoneRotation('leftUpperArm', 0, 0, -armDownDeg);
         this.setBoneRotation('rightUpperArm', 0, 0, armDownDeg);
         this.setBoneRotation('leftLowerArm', 0, -10, -5);
@@ -266,10 +271,11 @@ export class CharacterEngine {
         break;
 
       case 'walk':
-        this.setBoneRotation('leftUpperArm', 0, -22, -armDownDeg);
-        this.setBoneRotation('rightUpperArm', 0, -22, armDownDeg);
-        this.setBoneRotation('leftLowerArm', 0, -25, 0);
-        this.setBoneRotation('rightLowerArm', 0, 20, 0);
+        // 歩きポーズ（左脚前・右腕前／右脚後・左腕後）
+        this.setBoneRotation('leftUpperArm', 0, 22, -armDownDeg);
+        this.setBoneRotation('rightUpperArm', 0, 22, armDownDeg);
+        this.setBoneRotation('leftLowerArm', 0, -15, 0);
+        this.setBoneRotation('rightLowerArm', 0, 25, 0);
         this.setBoneRotation('leftUpperLeg', -18, 0, 0);
         this.setBoneRotation('leftLowerLeg', 15, 0, 0);
         this.setBoneRotation('rightUpperLeg', 18, 0, 0);
@@ -278,51 +284,64 @@ export class CharacterEngine {
         break;
 
       case 'wave':
+        // 手をふるポーズ（右腕を上げて手のひらを正面に向ける）
         this.setBoneRotation('leftUpperArm', 0, 0, -armDownDeg);
         this.setBoneRotation('leftLowerArm', 0, -10, -5);
-        this.setBoneRotation('rightUpperArm', 0, 15, -30);
-        this.setBoneRotation('rightLowerArm', 0, 95, 10);
+        this.setBoneRotation('rightUpperArm', -35, 25, -20);
+        this.setBoneRotation('rightLowerArm', 15, 100, -10);
+        this.setBoneRotation('rightHand', -25, 10, -10);
         this.setBoneRotation('head', 0, 6, -6);
         break;
 
       case 'armsCrossed':
-        this.setBoneRotation('leftUpperArm', 18, -32, -52);
-        this.setBoneRotation('leftLowerArm', 0, -105, 12);
-        this.setBoneRotation('rightUpperArm', 12, 32, 52);
-        this.setBoneRotation('rightLowerArm', 0, 105, -18);
+        // 腕組みポーズ（左右の前後・上下差を広げて貫通を軽減）
+        this.setBoneRotation('leftUpperArm', 22, -38, -48);
+        this.setBoneRotation('leftLowerArm', 0, -102, 18);
+        this.setBoneRotation('leftHand', 0, 0, -15);
+        this.setBoneRotation('rightUpperArm', 10, 38, 56);
+        this.setBoneRotation('rightLowerArm', 0, 108, -26);
+        this.setBoneRotation('rightHand', 0, 0, 15);
         this.setBoneRotation('chest', -3, 0, 0);
         this.setBoneRotation('leftUpperLeg', 0, 0, -3);
         this.setBoneRotation('rightUpperLeg', 0, 0, 3);
         break;
 
       case 'handsOnHips':
-        this.setBoneRotation('leftUpperArm', 0, -8, -44);
-        this.setBoneRotation('leftLowerArm', 0, -78, -22);
-        this.setBoneRotation('rightUpperArm', 0, 8, 44);
-        this.setBoneRotation('rightLowerArm', 0, 78, 22);
+        // 腰に手を当てる（手首を外側へ返して体への刺さりを軽減）
+        this.setBoneRotation('leftUpperArm', -10, -12, -38);
+        this.setBoneRotation('leftLowerArm', 0, -68, -18);
+        this.setBoneRotation('leftHand', 0, 0, 35);
+        this.setBoneRotation('rightUpperArm', -10, 12, 38);
+        this.setBoneRotation('rightLowerArm', 0, 68, 18);
+        this.setBoneRotation('rightHand', 0, 0, -35);
         this.setBoneRotation('chest', -4, 0, 0);
         this.setBoneRotation('leftUpperLeg', 0, 0, -4);
         this.setBoneRotation('rightUpperLeg', 0, 0, 4);
         break;
 
       case 'guts':
+        // ガッツポーズ（肘を立てて親指も含めしっかり拳を握る）
         this.setBoneRotation('leftUpperArm', 0, 0, -armDownDeg);
         this.setBoneRotation('leftLowerArm', 0, -15, 0);
-        this.setBoneRotation('rightUpperArm', -10, 28, 12);
-        this.setBoneRotation('rightLowerArm', 0, 110, 0);
+        this.setBoneRotation('rightUpperArm', -35, 35, 45);
+        this.setBoneRotation('rightLowerArm', 25, 115, -15);
+        this.setBoneRotation('rightHand', -20, 15, -10);
         this.setBoneRotation('spine', 0, -8, 0);
         this.setBoneRotation('head', -4, 8, 0);
-        this.setBoneRotation('rightIndexProximal', 0, 0, 70);
-        this.setBoneRotation('rightIndexIntermediate', 0, 0, 70);
-        this.setBoneRotation('rightMiddleProximal', 0, 0, 75);
-        this.setBoneRotation('rightMiddleIntermediate', 0, 0, 75);
-        this.setBoneRotation('rightRingProximal', 0, 0, 75);
-        this.setBoneRotation('rightRingIntermediate', 0, 0, 75);
-        this.setBoneRotation('rightLittleProximal', 0, 0, 75);
-        this.setBoneRotation('rightLittleIntermediate', 0, 0, 75);
+        this.setBoneRotation('rightIndexProximal', 0, 0, 75);
+        this.setBoneRotation('rightIndexIntermediate', 0, 0, 75);
+        this.setBoneRotation('rightMiddleProximal', 0, 0, 80);
+        this.setBoneRotation('rightMiddleIntermediate', 0, 0, 80);
+        this.setBoneRotation('rightRingProximal', 0, 0, 80);
+        this.setBoneRotation('rightRingIntermediate', 0, 0, 80);
+        this.setBoneRotation('rightLittleProximal', 0, 0, 80);
+        this.setBoneRotation('rightLittleIntermediate', 0, 0, 80);
+        this.setBoneRotation('rightThumbProximal', 0, 40, 40);
+        this.setBoneRotation('rightThumbDistal', 0, 0, 35);
         break;
 
       case 'bow':
+        // お辞儀ポーズ
         this.setBoneRotation('spine', 18, 0, 0);
         this.setBoneRotation('chest', 14, 0, 0);
         this.setBoneRotation('neck', 8, 0, 0);
@@ -333,6 +352,7 @@ export class CharacterEngine {
         break;
 
       case 'lookBack':
+        // 振り返りポーズ
         this.setBoneRotation('hips', 0, -28, 0);
         this.setBoneRotation('spine', 0, 14, 0);
         this.setBoneRotation('chest', 0, 14, 0);
@@ -345,10 +365,12 @@ export class CharacterEngine {
         break;
 
       case 'peace':
+        // ピースポーズ（肘を下げて顔の横に手を立て、手のひらを正面に向ける）
         this.setBoneRotation('leftUpperArm', 0, 0, -armDownDeg);
         this.setBoneRotation('leftLowerArm', 0, -10, -5);
-        this.setBoneRotation('rightUpperArm', -10, 22, 18);
-        this.setBoneRotation('rightLowerArm', 15, 110, 0);
+        this.setBoneRotation('rightUpperArm', -30, 32, 42);
+        this.setBoneRotation('rightLowerArm', 20, 105, -20);
+        this.setBoneRotation('rightHand', -35, 10, -15);
         this.setBoneRotation('head', 0, -6, 6);
         this.setBoneRotation('rightIndexProximal', 0, -12, 0);
         this.setBoneRotation('rightMiddleProximal', 0, 12, 0);
