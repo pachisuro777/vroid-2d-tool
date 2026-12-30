@@ -9,6 +9,8 @@ import type {
   ViewerParams,
 } from './types/character';
 
+const STORAGE_KEY = 'vroid-2d-tool:saved-poses:v1';
+
 const EXPRESSION_LABELS: Record<string, string> = {
   happy: '笑顔',
   angry: '怒り',
@@ -57,10 +59,7 @@ const EXPRESSION_PRESETS: ExpressionPreset[] = [
   { id: 'shout', label: '叫び顔', weights: { angry: 0.75, surprised: 0.4, aa: 1.0 } },
 ];
 
-interface SavedSettingsFile {
-  app: 'vroid-2d-tool';
-  schemaVersion: 1;
-  savedAt: string;
+interface PoseSnapshot {
   posePreset: PosePresetId;
   armDownDeg: number;
   poseOffsets: PoseOffsets;
@@ -70,6 +69,28 @@ interface SavedSettingsFile {
     colorSteps: number;
     edgeThreshold: number;
   };
+}
+
+interface SavedMyPose {
+  id: string;
+  name: string;
+  savedAt: string;
+  data: PoseSnapshot;
+}
+
+interface SingleSettingsJson extends PoseSnapshot {
+  app: 'vroid-2d-tool';
+  schemaVersion: 1;
+  type: 'single';
+  savedAt: string;
+}
+
+interface BundleSettingsJson {
+  app: 'vroid-2d-tool';
+  schemaVersion: 1;
+  type: 'bundle';
+  savedAt: string;
+  items: SavedMyPose[];
 }
 
 function createZeroPoseOffsets(): PoseOffsets {
@@ -101,6 +122,98 @@ function parseBoneOffset(raw: unknown, min: number, max: number): BoneOffset {
   };
 }
 
+function parsePoseSnapshot(raw: unknown, fallback: PoseSnapshot): PoseSnapshot {
+  const data = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+
+  const posePreset: PosePresetId =
+    typeof data.posePreset === 'string' &&
+    (VALID_POSE_PRESETS as readonly string[]).includes(data.posePreset)
+      ? (data.posePreset as PosePresetId)
+      : fallback.posePreset;
+
+  const armDownDeg = Math.round(clampNumber(data.armDownDeg, 20, 82, fallback.armDownDeg));
+
+  const rawOffsets = (data.poseOffsets && typeof data.poseOffsets === 'object'
+    ? data.poseOffsets
+    : {}) as Record<string, unknown>;
+
+  const poseOffsets: PoseOffsets = {
+    rightUpperArm: parseBoneOffset(rawOffsets.rightUpperArm, -90, 90),
+    rightLowerArm: parseBoneOffset(rawOffsets.rightLowerArm, -90, 90),
+    rightHand: parseBoneOffset(rawOffsets.rightHand, -90, 90),
+    leftUpperArm: parseBoneOffset(rawOffsets.leftUpperArm, -90, 90),
+    leftLowerArm: parseBoneOffset(rawOffsets.leftLowerArm, -90, 90),
+    leftHand: parseBoneOffset(rawOffsets.leftHand, -90, 90),
+    head: parseBoneOffset(rawOffsets.head, -45, 45),
+    neck: parseBoneOffset(rawOffsets.neck, -45, 45),
+    spine: parseBoneOffset(rawOffsets.spine, -45, 45),
+  };
+
+  const rawExpressions = (data.expressionWeights && typeof data.expressionWeights === 'object'
+    ? data.expressionWeights
+    : {}) as Record<string, unknown>;
+  const expressionWeights: Record<string, number> = {};
+  for (const [key, val] of Object.entries(rawExpressions)) {
+    expressionWeights[key] = clampNumber(val, 0, 1, 0);
+  }
+
+  const rawExport = (data.exportOptions && typeof data.exportOptions === 'object'
+    ? data.exportOptions
+    : {}) as Record<string, unknown>;
+  const exportOptions = {
+    pixelSize: Math.round(clampNumber(rawExport.pixelSize, 32, 256, fallback.exportOptions.pixelSize)),
+    colorSteps: Math.round(clampNumber(rawExport.colorSteps, 2, 32, fallback.exportOptions.colorSteps)),
+    edgeThreshold: Math.round(clampNumber(rawExport.edgeThreshold, 15, 90, fallback.exportOptions.edgeThreshold)),
+  };
+
+  return {
+    posePreset,
+    armDownDeg,
+    poseOffsets,
+    expressionWeights,
+    exportOptions,
+  };
+}
+
+function loadMyPosesFromStorage(): SavedMyPose[] {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+
+    const fallbackSnapshot: PoseSnapshot = {
+      posePreset: 'relaxed',
+      armDownDeg: 68,
+      poseOffsets: createZeroPoseOffsets(),
+      expressionWeights: {},
+      exportOptions: { pixelSize: 96, colorSteps: 8, edgeThreshold: 38 },
+    };
+
+    return parsed
+      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+      .map((item, idx) => ({
+        id: typeof item.id === 'string' && item.id ? item.id : `pose_${Date.now()}_${idx}`,
+        name: typeof item.name === 'string' && item.name.trim() ? item.name.trim() : `マイポーズ ${idx + 1}`,
+        savedAt: typeof item.savedAt === 'string' ? item.savedAt : new Date().toISOString(),
+        data: parsePoseSnapshot(item.data, fallbackSnapshot),
+      }));
+  } catch {
+    return [];
+  }
+}
+
+function downloadJsonFile(data: unknown, fileName: string): void {
+  const jsonText = JSON.stringify(data, null, 2);
+  const blob = new Blob([jsonText], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
 function getExpressionLabel(name: string): string {
   return EXPRESSION_LABELS[name] ?? name;
 }
@@ -123,6 +236,10 @@ export function App() {
   const [preview2D, setPreview2D] = useState<string | null>(null);
   const [activeExprPreset, setActiveExprPreset] = useState<string>('neutral');
   const [editPartTab, setEditPartTab] = useState<'right' | 'left' | 'body'>('right');
+
+  // ブラウザ内マイポーズ管理
+  const [myPoses, setMyPoses] = useState<SavedMyPose[]>(() => loadMyPosesFromStorage());
+  const [myPoseNameInput, setMyPoseNameInput] = useState<string>('');
 
   const [params, setParams] = useState<ViewerParams>({
     showSkeleton: false,
@@ -151,6 +268,40 @@ export function App() {
   useEffect(() => {
     engineRef.current?.applyParams(params);
   }, [params]);
+
+  const persistMyPoses = (nextList: SavedMyPose[]): boolean => {
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(nextList));
+      setMyPoses(nextList);
+      return true;
+    } catch (err) {
+      console.error('localStorage Save Error:', err);
+      setErrorMessage('ブラウザ内への保存に失敗しました（シークレットモードや容量制限の可能性があります）。JSON保存をご利用ください。');
+      return false;
+    }
+  };
+
+  const applySnapshotToCurrentModel = (snapshot: PoseSnapshot, label: string) => {
+    if (!metadata) {
+      setErrorMessage('先にキャラクターの .vrm ファイルを読み込んでから設定を適用してください。');
+      return;
+    }
+    const nextExpressionWeights: Record<string, number> = {};
+    metadata.expressionNames.forEach((name) => {
+      nextExpressionWeights[name] = clampNumber(snapshot.expressionWeights[name], 0, 1, 0);
+    });
+
+    setActiveExprPreset('custom');
+    setParams((prev) => ({
+      ...prev,
+      posePreset: snapshot.posePreset,
+      armDownDeg: snapshot.armDownDeg,
+      poseOffsets: snapshot.poseOffsets,
+      expressionWeights: nextExpressionWeights,
+      exportOptions: snapshot.exportOptions,
+    }));
+    setStatusMessage(`設定を適用しました：${label}`);
+  };
 
   const loadFile = async (file: File) => {
     if (!engineRef.current) return;
@@ -196,14 +347,50 @@ export function App() {
     }
   };
 
-  /** 現在の細かい設定と表情をJSONファイルとして保存 */
-  const handleSaveSettingsJson = () => {
+  /** ブラウザ内（localStorage）にマイポーズを保存 */
+  const handleSaveMyPose = () => {
     if (!metadata) return;
     setErrorMessage(null);
 
-    const payload: SavedSettingsFile = {
+    const trimmedName = myPoseNameInput.trim() || `マイポーズ ${myPoses.length + 1}`;
+    const newItem: SavedMyPose = {
+      id: `pose_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      name: trimmedName,
+      savedAt: new Date().toISOString(),
+      data: {
+        posePreset: params.posePreset,
+        armDownDeg: params.armDownDeg,
+        poseOffsets: params.poseOffsets,
+        expressionWeights: params.expressionWeights,
+        exportOptions: params.exportOptions,
+      },
+    };
+
+    const nextList = [newItem, ...myPoses];
+    if (persistMyPoses(nextList)) {
+      setMyPoseNameInput('');
+      setStatusMessage(`マイポーズ「${trimmedName}」をブラウザに保存しました`);
+    }
+  };
+
+  /** ブラウザ内からマイポーズを削除 */
+  const handleDeleteMyPose = (id: string, name: string) => {
+    setErrorMessage(null);
+    const nextList = myPoses.filter((item) => item.id !== id);
+    if (persistMyPoses(nextList)) {
+      setStatusMessage(`マイポーズ「${name}」を削除しました`);
+    }
+  };
+
+  /** 現在の設定1件をJSONファイルとして保存 */
+  const handleSaveSingleJson = () => {
+    if (!metadata) return;
+    setErrorMessage(null);
+
+    const payload: SingleSettingsJson = {
       app: 'vroid-2d-tool',
       schemaVersion: 1,
+      type: 'single',
       savedAt: new Date().toISOString(),
       posePreset: params.posePreset,
       armDownDeg: params.armDownDeg,
@@ -212,27 +399,33 @@ export function App() {
       exportOptions: params.exportOptions,
     };
 
-    const jsonText = JSON.stringify(payload, null, 2);
-    const blob = new Blob([jsonText], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `vroid_pose_settings_${Date.now()}.json`;
-    a.click();
-
-    URL.revokeObjectURL(url);
-    setStatusMessage('設定ファイル（.json）をダウンロードフォルダに保存しました');
+    downloadJsonFile(payload, `vroid_pose_single_${Date.now()}.json`);
+    setStatusMessage('現在の設定（1件）をJSONファイルに保存しました');
   };
 
-  /** JSONファイルから細かい設定と表情を復元 */
-  const loadSettingsJsonFile = async (file: File) => {
+  /** マイポーズ一覧まるごとをJSONファイルとしてバックアップ保存 */
+  const handleSaveBundleJson = () => {
     setErrorMessage(null);
-
-    if (!metadata) {
-      setErrorMessage('先にキャラクターの .vrm ファイルを読み込んでから、設定ファイル（.json）を読み込んでください。');
+    if (myPoses.length === 0) {
+      setErrorMessage('バックアップするマイポーズがまだ登録されていません。');
       return;
     }
+
+    const payload: BundleSettingsJson = {
+      app: 'vroid-2d-tool',
+      schemaVersion: 1,
+      type: 'bundle',
+      savedAt: new Date().toISOString(),
+      items: myPoses,
+    };
+
+    downloadJsonFile(payload, `vroid_my_poses_backup_${Date.now()}.json`);
+    setStatusMessage(`マイポーズ一覧（${myPoses.length}件）をJSONにバックアップ保存しました`);
+  };
+
+  /** JSONファイルを自動判別して読み込み（1件適用 or 一覧マージ復元） */
+  const loadSettingsJsonFile = async (file: File) => {
+    setErrorMessage(null);
 
     try {
       const text = await file.text();
@@ -247,58 +440,49 @@ export function App() {
         throw new Error('このツールで保存された設定ファイルではありません。');
       }
 
-      const nextPosePreset: PosePresetId =
-        typeof data.posePreset === 'string' &&
-        (VALID_POSE_PRESETS as readonly string[]).includes(data.posePreset)
-          ? (data.posePreset as PosePresetId)
-          : params.posePreset;
-
-      const nextArmDownDeg = Math.round(clampNumber(data.armDownDeg, 20, 82, params.armDownDeg));
-
-      const rawOffsets = (data.poseOffsets && typeof data.poseOffsets === 'object'
-        ? data.poseOffsets
-        : {}) as Record<string, unknown>;
-
-      const nextPoseOffsets: PoseOffsets = {
-        rightUpperArm: parseBoneOffset(rawOffsets.rightUpperArm, -90, 90),
-        rightLowerArm: parseBoneOffset(rawOffsets.rightLowerArm, -90, 90),
-        rightHand: parseBoneOffset(rawOffsets.rightHand, -90, 90),
-        leftUpperArm: parseBoneOffset(rawOffsets.leftUpperArm, -90, 90),
-        leftLowerArm: parseBoneOffset(rawOffsets.leftLowerArm, -90, 90),
-        leftHand: parseBoneOffset(rawOffsets.leftHand, -90, 90),
-        head: parseBoneOffset(rawOffsets.head, -45, 45),
-        neck: parseBoneOffset(rawOffsets.neck, -45, 45),
-        spine: parseBoneOffset(rawOffsets.spine, -45, 45),
+      const fallbackSnapshot: PoseSnapshot = {
+        posePreset: params.posePreset,
+        armDownDeg: params.armDownDeg,
+        poseOffsets: createZeroPoseOffsets(),
+        expressionWeights: {},
+        exportOptions: params.exportOptions,
       };
 
-      // 現在のモデルに存在する表情のみを安全に復元
-      const rawExpressions = (data.expressionWeights && typeof data.expressionWeights === 'object'
-        ? data.expressionWeights
-        : {}) as Record<string, unknown>;
-      const nextExpressionWeights: Record<string, number> = {};
-      metadata.expressionNames.forEach((name) => {
-        nextExpressionWeights[name] = clampNumber(rawExpressions[name], 0, 1, 0);
-      });
+      // 一括バックアップJSONの自動判別
+      if (data.type === 'bundle' || Array.isArray(data.items)) {
+        const rawItems = Array.isArray(data.items) ? data.items : [];
+        const existingIds = new Set(myPoses.map((p) => p.id));
+        const imported: SavedMyPose[] = [];
+        let skippedCount = 0;
 
-      const rawExport = (data.exportOptions && typeof data.exportOptions === 'object'
-        ? data.exportOptions
-        : {}) as Record<string, unknown>;
-      const nextExportOptions = {
-        pixelSize: Math.round(clampNumber(rawExport.pixelSize, 32, 256, params.exportOptions.pixelSize)),
-        colorSteps: Math.round(clampNumber(rawExport.colorSteps, 2, 32, params.exportOptions.colorSteps)),
-        edgeThreshold: Math.round(clampNumber(rawExport.edgeThreshold, 15, 90, params.exportOptions.edgeThreshold)),
-      };
+        rawItems.forEach((item, idx) => {
+          if (!item || typeof item !== 'object') return;
+          const obj = item as Record<string, unknown>;
+          const id = typeof obj.id === 'string' && obj.id ? obj.id : `imp_${Date.now()}_${idx}`;
+          if (existingIds.has(id)) {
+            skippedCount++;
+            return;
+          }
+          existingIds.add(id);
+          imported.push({
+            id,
+            name: typeof obj.name === 'string' && obj.name.trim() ? obj.name.trim() : `復元ポーズ ${idx + 1}`,
+            savedAt: typeof obj.savedAt === 'string' ? obj.savedAt : new Date().toISOString(),
+            data: parsePoseSnapshot(obj.data, fallbackSnapshot),
+          });
+        });
 
-      setActiveExprPreset('custom');
-      setParams((prev) => ({
-        ...prev,
-        posePreset: nextPosePreset,
-        armDownDeg: nextArmDownDeg,
-        poseOffsets: nextPoseOffsets,
-        expressionWeights: nextExpressionWeights,
-        exportOptions: nextExportOptions,
-      }));
-      setStatusMessage(`設定を復元しました：${file.name}`);
+        const merged = [...imported, ...myPoses];
+        if (persistMyPoses(merged)) {
+          const skipText = skippedCount > 0 ? `（重複スキップ: ${skippedCount}件）` : '';
+          setStatusMessage(`マイポーズを ${imported.length}件 復元しました${skipText}`);
+        }
+        return;
+      }
+
+      // 1件設定JSONとして適用
+      const snapshot = parsePoseSnapshot(data, fallbackSnapshot);
+      applySnapshotToCurrentModel(snapshot, file.name);
     } catch (err) {
       console.error('JSON Load Error:', err);
       const detail = err instanceof Error ? err.message : String(err);
@@ -722,51 +906,180 @@ export function App() {
           </div>
         </section>
 
-        {/* 設定の保存・復元（JSON） */}
-        <section style={{ ...cardStyle, opacity: metadata ? 1 : 0.5 }}>
-          <div style={stepTitleStyle}>設定の保存・復元（JSON）</div>
-          <div style={{ fontSize: 11, color: '#9ca3af', lineHeight: 1.4 }}>
-            現在のポーズ・細かい角度・表情・出力設定をファイルに保存し、あとから復元できます。
-          </div>
-          <input
-            ref={jsonInputRef}
-            type="file"
-            accept=".json,application/json"
-            onChange={handleJsonFileChange}
-            style={{ display: 'none' }}
-          />
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+        {/* マイポーズ（ブラウザ保存）＆ JSONバックアップ */}
+        <section style={cardStyle}>
+          <div style={stepTitleStyle}>マイポーズ＆設定の保存・復元</div>
+
+          {/* ブラウザ内保存フォーム */}
+          <div style={{ display: 'flex', gap: 6 }}>
+            <input
+              type="text"
+              placeholder="ポーズ名（例：配信用笑顔）"
+              value={myPoseNameInput}
+              onChange={(e) => setMyPoseNameInput(e.target.value)}
+              disabled={!metadata}
+              style={{
+                flex: 1,
+                padding: '6px 8px',
+                fontSize: 12,
+                borderRadius: 4,
+                border: '1px solid #475569',
+                background: '#16161c',
+                color: '#fff',
+              }}
+            />
             <button
               disabled={!metadata}
-              onClick={handleSaveSettingsJson}
+              onClick={handleSaveMyPose}
               style={{
-                padding: '8px 6px',
-                background: '#475569',
+                padding: '6px 10px',
+                background: '#0284c7',
                 color: '#fff',
                 border: 'none',
-                borderRadius: 5,
-                fontSize: 12,
+                borderRadius: 4,
+                fontSize: 11,
                 fontWeight: 'bold',
                 cursor: metadata ? 'pointer' : 'not-allowed',
+                whiteSpace: 'nowrap',
               }}
             >
-              設定を保存
+              登録
             </button>
+          </div>
+
+          {/* 保存済みマイポーズ一覧 */}
+          {myPoses.length > 0 ? (
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 4,
+                maxHeight: 140,
+                overflowY: 'auto',
+                padding: 6,
+                background: '#16161c',
+                borderRadius: 6,
+              }}
+            >
+              {myPoses.map((item) => (
+                <div
+                  key={item.id}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 6,
+                    padding: '4px 6px',
+                    background: '#22222c',
+                    borderRadius: 4,
+                  }}
+                >
+                  <span
+                    style={{
+                      fontSize: 11,
+                      color: '#e2e8f0',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                      flex: 1,
+                    }}
+                    title={item.name}
+                  >
+                    {item.name}
+                  </span>
+                  <div style={{ display: 'flex', gap: 4 }}>
+                    <button
+                      disabled={!metadata}
+                      onClick={() => applySnapshotToCurrentModel(item.data, item.name)}
+                      style={{
+                        ...miniBtnStyle,
+                        background: metadata ? '#3b82f6' : '#334155',
+                        color: '#fff',
+                        border: 'none',
+                      }}
+                    >
+                      適用
+                    </button>
+                    <button
+                      onClick={() => handleDeleteMyPose(item.id, item.name)}
+                      style={{
+                        ...miniBtnStyle,
+                        background: '#7f1d1d',
+                        color: '#fecaca',
+                        border: 'none',
+                      }}
+                    >
+                      削除
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div style={{ fontSize: 11, color: '#9ca3af' }}>
+              登録済みのマイポーズはありません（ブラウザ内に保存されます）
+            </div>
+          )}
+
+          {/* JSONファイル保存・復元ボタン */}
+          <div style={{ paddingTop: 6, borderTop: '1px solid #32323e', display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <div style={{ fontSize: 11, color: '#9ca3af' }}>JSONファイル（バックアップ・他PC移行用）</div>
+            <input
+              ref={jsonInputRef}
+              type="file"
+              accept=".json,application/json"
+              onChange={handleJsonFileChange}
+              style={{ display: 'none' }}
+            />
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+              <button
+                disabled={!metadata}
+                onClick={handleSaveSingleJson}
+                style={{
+                  padding: '6px 4px',
+                  background: '#475569',
+                  color: '#fff',
+                  border: 'none',
+                  borderRadius: 4,
+                  fontSize: 11,
+                  fontWeight: 'bold',
+                  cursor: metadata ? 'pointer' : 'not-allowed',
+                }}
+              >
+                現在をJSON保存
+              </button>
+              <button
+                disabled={myPoses.length === 0}
+                onClick={handleSaveBundleJson}
+                style={{
+                  padding: '6px 4px',
+                  background: '#475569',
+                  color: '#fff',
+                  border: 'none',
+                  borderRadius: 4,
+                  fontSize: 11,
+                  fontWeight: 'bold',
+                  cursor: myPoses.length > 0 ? 'pointer' : 'not-allowed',
+                }}
+              >
+                一覧をJSON保存
+              </button>
+            </div>
             <button
-              disabled={!metadata}
               onClick={() => jsonInputRef.current?.click()}
               style={{
-                padding: '8px 6px',
+                width: '100%',
+                padding: '7px 6px',
                 background: '#4f46e5',
                 color: '#fff',
                 border: 'none',
-                borderRadius: 5,
+                borderRadius: 4,
                 fontSize: 12,
                 fontWeight: 'bold',
-                cursor: metadata ? 'pointer' : 'not-allowed',
+                cursor: 'pointer',
               }}
             >
-              設定を読込
+              JSONを読込（1件適用 / 一覧復元を自動判別）
             </button>
           </div>
         </section>
@@ -775,7 +1088,6 @@ export function App() {
         <details style={{ fontSize: 12, color: '#cbd5e1', background: '#1e1e26', padding: 10, borderRadius: 6 }}>
           <summary style={{ cursor: 'pointer', fontWeight: 'bold' }}>細かい設定（腕・手首・頭・首・腰の微調整）</summary>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 10 }}>
-            {/* 角度微調整セクション */}
             <div style={{ padding: 8, background: '#16161c', borderRadius: 6, display: 'flex', flexDirection: 'column', gap: 8 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <span style={{ fontWeight: 'bold', fontSize: 11, color: '#93c5fd' }}>ポーズ角度の微調整</span>
@@ -792,7 +1104,6 @@ export function App() {
                 </div>
               </div>
 
-              {/* 3タブ切り替え */}
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 4 }}>
                 <button
                   onClick={() => setEditPartTab('right')}
@@ -840,7 +1151,6 @@ export function App() {
 
               {editPartTab !== 'body' ? (
                 <>
-                  {/* 上腕 */}
                   <div style={{ fontSize: 11, color: '#9ca3af', marginTop: 2 }}>上腕（肩の付け根）</div>
                   {(['x', 'y', 'z'] as const).map((axis) => (
                     <div key={`upper-${axis}`}>
@@ -859,7 +1169,6 @@ export function App() {
                     </div>
                   ))}
 
-                  {/* 前腕（肘） */}
                   <div style={{ fontSize: 11, color: '#9ca3af', marginTop: 2 }}>前腕（肘から先）</div>
                   {(['x', 'y', 'z'] as const).map((axis) => (
                     <div key={`lower-${axis}`}>
@@ -878,7 +1187,6 @@ export function App() {
                     </div>
                   ))}
 
-                  {/* 手首 */}
                   <div style={{ fontSize: 11, color: '#9ca3af', marginTop: 2 }}>手首</div>
                   {(['x', 'y', 'z'] as const).map((axis) => (
                     <div key={`hand-${axis}`}>
@@ -899,7 +1207,6 @@ export function App() {
                 </>
               ) : (
                 <>
-                  {/* 頭 */}
                   <div style={{ fontSize: 11, color: '#9ca3af', marginTop: 2 }}>頭（head）</div>
                   {(['x', 'y', 'z'] as const).map((axis) => (
                     <div key={`head-${axis}`}>
@@ -918,7 +1225,6 @@ export function App() {
                     </div>
                   ))}
 
-                  {/* 首 */}
                   <div style={{ fontSize: 11, color: '#9ca3af', marginTop: 2 }}>首（neck）</div>
                   {(['x', 'y', 'z'] as const).map((axis) => (
                     <div key={`neck-${axis}`}>
@@ -937,7 +1243,6 @@ export function App() {
                     </div>
                   ))}
 
-                  {/* 腰（背骨） */}
                   <div style={{ fontSize: 11, color: '#9ca3af', marginTop: 2 }}>腰・上半身（spine）</div>
                   {(['x', 'y', 'z'] as const).map((axis) => (
                     <div key={`spine-${axis}`}>
