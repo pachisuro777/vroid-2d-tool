@@ -336,7 +336,7 @@ export class CharacterEngine {
         this.setBoneRotation('rightRingIntermediate', 0, 0, 80);
         this.setBoneRotation('rightLittleProximal', 0, 0, 80);
         this.setBoneRotation('rightLittleIntermediate', 0, 0, 80);
-        this.setBoneRotation('rightThumbProximal', 0, 40, 40);
+        this.setBoneRotation('rightThumbProximal', 0, -40, 40);
         this.setBoneRotation('rightThumbDistal', 0, 0, 35);
         break;
 
@@ -372,13 +372,14 @@ export class CharacterEngine {
         this.setBoneRotation('rightLowerArm', 20, 105, -20);
         this.setBoneRotation('rightHand', -35, 10, -15);
         this.setBoneRotation('head', 0, -6, 6);
-        this.setBoneRotation('rightIndexProximal', 0, -12, 0);
-        this.setBoneRotation('rightMiddleProximal', 0, 12, 0);
+        this.setBoneRotation('rightIndexProximal', 0, 12, 0);
+        this.setBoneRotation('rightMiddleProximal', 0, -12, 0);
         this.setBoneRotation('rightRingProximal', 0, 0, 80);
         this.setBoneRotation('rightRingIntermediate', 0, 0, 80);
         this.setBoneRotation('rightLittleProximal', 0, 0, 80);
         this.setBoneRotation('rightLittleIntermediate', 0, 0, 80);
-        this.setBoneRotation('rightThumbProximal', 0, 35, 35);
+        this.setBoneRotation('rightThumbProximal', 0, -35, 35);
+        this.setBoneRotation('rightThumbDistal', 0, 0, 25);
         break;
     }
 
