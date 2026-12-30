@@ -5,8 +5,10 @@ import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
 import type { VRM, VRMHumanBoneName } from '@pixiv/three-vrm';
 import type {
   BoneOffset,
+  CameraState,
   Export2DMode,
   Export2DOptions,
+  LightingOptions,
   ModelMetadata,
   PoseOffsets,
   PosePresetId,
@@ -21,6 +23,8 @@ export class CharacterEngine {
   private renderer: THREE.WebGLRenderer;
   private controls: OrbitControls;
   private gridHelper: THREE.GridHelper;
+  private hemiLight: THREE.HemisphereLight;
+  private dirLight: THREE.DirectionalLight;
   private clock = new THREE.Clock();
   private animationFrameId = 0;
 
@@ -58,13 +62,13 @@ export class CharacterEngine {
     this.controls.enableDamping = true;
     this.controls.update();
 
-    const hemiLight = new THREE.HemisphereLight(0xffffff, 0x888899, 1.1);
-    hemiLight.position.set(0, 5, 0);
-    this.scene.add(hemiLight);
+    this.hemiLight = new THREE.HemisphereLight(0xffffff, 0x888899, 1.1);
+    this.hemiLight.position.set(0, 5, 0);
+    this.scene.add(this.hemiLight);
 
-    const dirLight = new THREE.DirectionalLight(0xffffff, 1.4);
-    dirLight.position.set(1.5, 3.0, 2.5);
-    this.scene.add(dirLight);
+    this.dirLight = new THREE.DirectionalLight(0xffffff, 1.4);
+    this.dirLight.position.set(1.5, 3.0, 2.5);
+    this.scene.add(this.dirLight);
 
     this.gridHelper = new THREE.GridHelper(6, 12, 0x555566, 0x333340);
     this.scene.add(this.gridHelper);
@@ -151,6 +155,27 @@ export class CharacterEngine {
     };
   }
 
+  public getCameraState(): CameraState {
+    return {
+      position: [
+        Number(this.camera.position.x.toFixed(4)),
+        Number(this.camera.position.y.toFixed(4)),
+        Number(this.camera.position.z.toFixed(4)),
+      ],
+      target: [
+        Number(this.controls.target.x.toFixed(4)),
+        Number(this.controls.target.y.toFixed(4)),
+        Number(this.controls.target.z.toFixed(4)),
+      ],
+    };
+  }
+
+  public setCameraState(state: CameraState): void {
+    this.camera.position.set(state.position[0], state.position[1], state.position[2]);
+    this.controls.target.set(state.target[0], state.target[1], state.target[2]);
+    this.controls.update();
+  }
+
   public focusCamera(targetMode: 'full' | 'face'): void {
     if (!this.characterRoot) return;
 
@@ -187,10 +212,15 @@ export class CharacterEngine {
     this.controls.update();
   }
 
-  /**
-   * VRM 1.0 座標系（+Z正面 / +X左 / +Y上）を基準にボーン回転を適用。
-   * VRM 0.x モデルの場合はローカルの X軸・Z軸 が反転しているため自動で符号補正を行う。
-   */
+  private applyLighting(lighting: LightingOptions): void {
+    this.hemiLight.intensity = lighting.ambientIntensity;
+    this.dirLight.intensity = lighting.dirIntensity;
+
+    const rad = THREE.MathUtils.degToRad(lighting.lightAzimuthDeg);
+    const radius = 3.0;
+    this.dirLight.position.set(Math.sin(rad) * radius, 3.0, Math.cos(rad) * radius);
+  }
+
   private setBoneRotation(boneName: VRMHumanBoneName, xDeg: number, yDeg: number, zDeg: number): void {
     const node = this.currentVrm?.humanoid?.getNormalizedBoneNode(boneName);
     if (!node) return;
@@ -205,9 +235,6 @@ export class CharacterEngine {
     );
   }
 
-  /**
-   * 現在のボーン回転に微調整オフセットを加算適用する
-   */
   private addBoneRotationOffset(boneName: VRMHumanBoneName, offset: BoneOffset): void {
     if (offset.x === 0 && offset.y === 0 && offset.z === 0) return;
     const node = this.currentVrm?.humanoid?.getNormalizedBoneNode(boneName);
@@ -333,7 +360,6 @@ export class CharacterEngine {
         break;
     }
 
-    // 腕・手首・頭・首・腰の微調整オフセットを加算適用
     this.addBoneRotationOffset('rightUpperArm', poseOffsets.rightUpperArm);
     this.addBoneRotationOffset('rightLowerArm', poseOffsets.rightLowerArm);
     this.addBoneRotationOffset('rightHand', poseOffsets.rightHand);
@@ -346,6 +372,8 @@ export class CharacterEngine {
   }
 
   public applyParams(params: ViewerParams): void {
+    this.applyLighting(params.lighting);
+
     if (!this.characterRoot) return;
 
     if (this.skeletonHelper) {

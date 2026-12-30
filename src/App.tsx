@@ -2,7 +2,11 @@ import React, { useEffect, useRef, useState } from 'react';
 import { CharacterEngine } from './three/CharacterEngine';
 import type {
   BoneOffset,
+  CameraState,
   Export2DMode,
+  Export2DOptions,
+  ExportAspectPreset,
+  LightingOptions,
   ModelMetadata,
   PoseOffsets,
   PosePresetId,
@@ -41,6 +45,13 @@ const VALID_POSE_PRESETS: readonly PosePresetId[] = [
   'tpose',
 ];
 
+const VALID_ASPECT_PRESETS: readonly ExportAspectPreset[] = [
+  'viewport',
+  'square',
+  'portrait',
+  'landscape',
+];
+
 interface ExpressionPreset {
   id: string;
   label: string;
@@ -59,16 +70,29 @@ const EXPRESSION_PRESETS: ExpressionPreset[] = [
   { id: 'shout', label: '叫び顔', weights: { angry: 0.75, surprised: 0.4, aa: 1.0 } },
 ];
 
+const DEFAULT_LIGHTING: LightingOptions = {
+  ambientIntensity: 1.1,
+  dirIntensity: 1.4,
+  lightAzimuthDeg: 30,
+};
+
+const DEFAULT_EXPORT_OPTIONS: Export2DOptions = {
+  pixelSize: 96,
+  colorSteps: 8,
+  edgeThreshold: 38,
+  aspectPreset: 'viewport',
+  backgroundColor: 'transparent',
+  autoTrim: false,
+};
+
 interface PoseSnapshot {
   posePreset: PosePresetId;
   armDownDeg: number;
   poseOffsets: PoseOffsets;
   expressionWeights: Record<string, number>;
-  exportOptions: {
-    pixelSize: number;
-    colorSteps: number;
-    edgeThreshold: number;
-  };
+  exportOptions: Export2DOptions;
+  lighting?: LightingOptions;
+  cameraState?: CameraState;
 }
 
 interface SavedMyPose {
@@ -122,6 +146,31 @@ function parseBoneOffset(raw: unknown, min: number, max: number): BoneOffset {
   };
 }
 
+function parseVec3(raw: unknown): [number, number, number] | null {
+  if (!Array.isArray(raw) || raw.length !== 3) return null;
+  if (raw.some((v) => typeof v !== 'number' || !Number.isFinite(v))) return null;
+  return [raw[0] as number, raw[1] as number, raw[2] as number];
+}
+
+function parseCameraState(raw: unknown): CameraState | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const obj = raw as Record<string, unknown>;
+  const pos = parseVec3(obj.position);
+  const tgt = parseVec3(obj.target);
+  if (!pos || !tgt) return undefined;
+  return { position: pos, target: tgt };
+}
+
+function parseLighting(raw: unknown): LightingOptions | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const obj = raw as Record<string, unknown>;
+  return {
+    ambientIntensity: clampNumber(obj.ambientIntensity, 0.4, 1.8, DEFAULT_LIGHTING.ambientIntensity),
+    dirIntensity: clampNumber(obj.dirIntensity, 0.0, 2.2, DEFAULT_LIGHTING.dirIntensity),
+    lightAzimuthDeg: Math.round(clampNumber(obj.lightAzimuthDeg, -180, 180, DEFAULT_LIGHTING.lightAzimuthDeg)),
+  };
+}
+
 function parsePoseSnapshot(raw: unknown, fallback: PoseSnapshot): PoseSnapshot {
   const data = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
 
@@ -160,10 +209,25 @@ function parsePoseSnapshot(raw: unknown, fallback: PoseSnapshot): PoseSnapshot {
   const rawExport = (data.exportOptions && typeof data.exportOptions === 'object'
     ? data.exportOptions
     : {}) as Record<string, unknown>;
-  const exportOptions = {
+
+  const aspectPreset: ExportAspectPreset =
+    typeof rawExport.aspectPreset === 'string' &&
+    (VALID_ASPECT_PRESETS as readonly string[]).includes(rawExport.aspectPreset)
+      ? (rawExport.aspectPreset as ExportAspectPreset)
+      : fallback.exportOptions.aspectPreset;
+
+  const backgroundColor =
+    typeof rawExport.backgroundColor === 'string' && rawExport.backgroundColor
+      ? rawExport.backgroundColor
+      : fallback.exportOptions.backgroundColor;
+
+  const exportOptions: Export2DOptions = {
     pixelSize: Math.round(clampNumber(rawExport.pixelSize, 32, 256, fallback.exportOptions.pixelSize)),
     colorSteps: Math.round(clampNumber(rawExport.colorSteps, 2, 32, fallback.exportOptions.colorSteps)),
     edgeThreshold: Math.round(clampNumber(rawExport.edgeThreshold, 15, 90, fallback.exportOptions.edgeThreshold)),
+    aspectPreset,
+    backgroundColor,
+    autoTrim: typeof rawExport.autoTrim === 'boolean' ? rawExport.autoTrim : fallback.exportOptions.autoTrim,
   };
 
   return {
@@ -172,6 +236,8 @@ function parsePoseSnapshot(raw: unknown, fallback: PoseSnapshot): PoseSnapshot {
     poseOffsets,
     expressionWeights,
     exportOptions,
+    lighting: parseLighting(data.lighting),
+    cameraState: parseCameraState(data.cameraState),
   };
 }
 
@@ -187,7 +253,7 @@ function loadMyPosesFromStorage(): SavedMyPose[] {
       armDownDeg: 68,
       poseOffsets: createZeroPoseOffsets(),
       expressionWeights: {},
-      exportOptions: { pixelSize: 96, colorSteps: 8, edgeThreshold: 38 },
+      exportOptions: DEFAULT_EXPORT_OPTIONS,
     };
 
     return parsed
@@ -224,6 +290,12 @@ const BODY_AXIS_LABELS: Record<keyof BoneOffset, string> = {
   z: 'Z軸（横傾き）',
 };
 
+const ASPECT_RATIO_VALUES: Record<Exclude<ExportAspectPreset, 'viewport'>, { ratio: number; label: string }> = {
+  square: { ratio: 1, label: '1:1 (1024×1024)' },
+  portrait: { ratio: 9 / 16, label: '9:16 (1080×1920)' },
+  landscape: { ratio: 16 / 9, label: '16:9 (1920×1080)' },
+};
+
 export function App() {
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<CharacterEngine | null>(null);
@@ -236,6 +308,10 @@ export function App() {
   const [preview2D, setPreview2D] = useState<string | null>(null);
   const [activeExprPreset, setActiveExprPreset] = useState<string>('neutral');
   const [editPartTab, setEditPartTab] = useState<'right' | 'left' | 'body'>('right');
+  const [showManual, setShowManual] = useState<boolean>(false);
+
+  // 枠線ガイド計算用のビューポートサイズ
+  const [viewportSize, setViewportSize] = useState<{ w: number; h: number }>({ w: 800, h: 600 });
 
   // ブラウザ内マイポーズ管理
   const [myPoses, setMyPoses] = useState<SavedMyPose[]>(() => loadMyPosesFromStorage());
@@ -250,19 +326,24 @@ export function App() {
     armDownDeg: 68,
     poseOffsets: createZeroPoseOffsets(),
     expressionWeights: {},
-    exportOptions: {
-      pixelSize: 96,
-      colorSteps: 8,
-      edgeThreshold: 38,
-    },
+    lighting: DEFAULT_LIGHTING,
+    exportOptions: DEFAULT_EXPORT_OPTIONS,
   });
 
   useEffect(() => {
     if (!viewportRef.current) return;
-    const engine = new CharacterEngine(viewportRef.current);
+    const el = viewportRef.current;
+    const engine = new CharacterEngine(el);
     engineRef.current = engine;
 
+    const updateSize = () => {
+      setViewportSize({ w: el.clientWidth || 800, h: el.clientHeight || 600 });
+    };
+    updateSize();
+    window.addEventListener('resize', updateSize);
+
     return () => {
+      window.removeEventListener('resize', updateSize);
       engine.dispose();
       engineRef.current = null;
     };
@@ -290,6 +371,8 @@ export function App() {
     poseOffsets: params.poseOffsets,
     expressionWeights: params.expressionWeights,
     exportOptions: params.exportOptions,
+    lighting: params.lighting,
+    cameraState: engineRef.current?.getCameraState(),
   });
 
   const applySnapshotToCurrentModel = (snapshot: PoseSnapshot, label: string, poseId?: string) => {
@@ -302,6 +385,10 @@ export function App() {
       nextExpressionWeights[name] = clampNumber(snapshot.expressionWeights[name], 0, 1, 0);
     });
 
+    if (snapshot.cameraState) {
+      engineRef.current?.setCameraState(snapshot.cameraState);
+    }
+
     setActiveExprPreset('custom');
     setActiveMyPoseId(poseId ?? null);
     setParams((prev) => ({
@@ -310,6 +397,7 @@ export function App() {
       armDownDeg: snapshot.armDownDeg,
       poseOffsets: snapshot.poseOffsets,
       expressionWeights: nextExpressionWeights,
+      lighting: snapshot.lighting ?? prev.lighting,
       exportOptions: snapshot.exportOptions,
     }));
     setStatusMessage(`設定を適用しました：${label}`);
@@ -360,7 +448,6 @@ export function App() {
     }
   };
 
-  /** ブラウザ内（localStorage）にマイポーズを新規保存 */
   const handleSaveMyPose = () => {
     if (!metadata) return;
     setErrorMessage(null);
@@ -377,17 +464,16 @@ export function App() {
     if (persistMyPoses(nextList)) {
       setMyPoseNameInput('');
       setActiveMyPoseId(newItem.id);
-      setStatusMessage(`マイポーズ「${trimmedName}」をブラウザに保存しました`);
+      setStatusMessage(`マイポーズ「${trimmedName}」をブラウザに保存しました（カメラ視点含む）`);
     }
   };
 
-  /** 登録済みマイポーズを現在の調整内容で上書き保存 */
   const handleOverwriteMyPose = (item: SavedMyPose) => {
     if (!metadata) return;
     setErrorMessage(null);
 
     const confirmed = window.confirm(
-      `マイポーズ「${item.name}」を現在のポーズ・細かい設定・表情で上書き保存しますか？`
+      `マイポーズ「${item.name}」を現在のポーズ・角度・表情・照明・カメラ視点で上書き保存しますか？`
     );
     if (!confirmed) return;
 
@@ -403,18 +489,16 @@ export function App() {
 
     if (persistMyPoses(nextList)) {
       setActiveMyPoseId(item.id);
-      setStatusMessage(`マイポーズ「${item.name}」を現在の設定で上書き保存しました`);
+      setStatusMessage(`マイポーズ「${item.name}」を上書き保存しました`);
     }
   };
 
-  /** マイポーズの名前変更を開始 */
   const handleStartRenameMyPose = (item: SavedMyPose) => {
     setErrorMessage(null);
     setEditingPoseId(item.id);
     setEditingPoseName(item.name);
   };
 
-  /** マイポーズの名前変更を確定 */
   const handleCommitRenameMyPose = (id: string) => {
     setErrorMessage(null);
     const trimmed = editingPoseName.trim();
@@ -431,13 +515,11 @@ export function App() {
     }
   };
 
-  /** マイポーズの名前変更をキャンセル */
   const handleCancelRenameMyPose = () => {
     setEditingPoseId(null);
     setEditingPoseName('');
   };
 
-  /** ブラウザ内からマイポーズを削除 */
   const handleDeleteMyPose = (id: string, name: string) => {
     setErrorMessage(null);
     const nextList = myPoses.filter((item) => item.id !== id);
@@ -448,7 +530,6 @@ export function App() {
     }
   };
 
-  /** 現在の設定1件をJSONファイルとして保存 */
   const handleSaveSingleJson = () => {
     if (!metadata) return;
     setErrorMessage(null);
@@ -465,7 +546,6 @@ export function App() {
     setStatusMessage('現在の設定（1件）をJSONファイルに保存しました');
   };
 
-  /** マイポーズ一覧まるごとをJSONファイルとしてバックアップ保存 */
   const handleSaveBundleJson = () => {
     setErrorMessage(null);
     if (myPoses.length === 0) {
@@ -485,7 +565,6 @@ export function App() {
     setStatusMessage(`マイポーズ一覧（${myPoses.length}件）をJSONにバックアップ保存しました`);
   };
 
-  /** JSONファイルを自動判別して読み込み（1件適用 or 一覧マージ復元） */
   const loadSettingsJsonFile = async (file: File) => {
     setErrorMessage(null);
 
@@ -632,6 +711,22 @@ export function App() {
     }
   };
 
+  // 出力比率ガイド枠のサイズ計算
+  const guideBox = (() => {
+    const preset = params.exportOptions.aspectPreset;
+    if (preset === 'viewport') return null;
+    const { ratio, label } = ASPECT_RATIO_VALUES[preset];
+    const maxH = viewportSize.h * 0.88;
+    const maxW = viewportSize.w * 0.88;
+    let w = maxH * ratio;
+    let h = maxH;
+    if (w > maxW) {
+      w = maxW;
+      h = maxW / ratio;
+    }
+    return { w: Math.round(w), h: Math.round(h), label };
+  })();
+
   const upperKey: keyof PoseOffsets = editPartTab === 'right' ? 'rightUpperArm' : 'leftUpperArm';
   const lowerKey: keyof PoseOffsets = editPartTab === 'right' ? 'rightLowerArm' : 'leftLowerArm';
   const handKey: keyof PoseOffsets = editPartTab === 'right' ? 'rightHand' : 'leftHand';
@@ -645,6 +740,45 @@ export function App() {
         onDrop={handleDrop}
         style={{ flex: 1, position: 'relative' }}
       >
+        {/* 出力比率の枠線ガイド */}
+        {metadata && guideBox && (
+          <div
+            style={{
+              position: 'absolute',
+              inset: 0,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              pointerEvents: 'none',
+            }}
+          >
+            <div
+              style={{
+                width: guideBox.w,
+                height: guideBox.h,
+                border: '2px dashed rgba(96, 165, 250, 0.85)',
+                boxShadow: '0 0 0 9999px rgba(0, 0, 0, 0.35)',
+                position: 'relative',
+              }}
+            >
+              <span
+                style={{
+                  position: 'absolute',
+                  top: 6,
+                  left: 8,
+                  fontSize: 11,
+                  background: 'rgba(15, 23, 42, 0.8)',
+                  color: '#93c5fd',
+                  padding: '2px 6px',
+                  borderRadius: 4,
+                }}
+              >
+                出力枠目安: {guideBox.label}
+              </span>
+            </div>
+          </div>
+        )}
+
         {!metadata && (
           <div
             style={{
@@ -742,10 +876,10 @@ export function App() {
         )}
       </div>
 
-      {/* 右側：3ステップ操作パネル */}
+      {/* 右側：操作パネル */}
       <aside
         style={{
-          width: 360,
+          width: 370,
           padding: 16,
           background: '#16161a',
           color: '#f0f0f0',
@@ -758,7 +892,25 @@ export function App() {
         }}
       >
         <div>
-          <h2 style={{ margin: 0, fontSize: 18 }}>VRoid かんたん画像メーカー</h2>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+            <h2 style={{ margin: 0, fontSize: 17 }}>VRoid かんたん画像メーカー</h2>
+            <button
+              onClick={() => setShowManual(true)}
+              style={{
+                padding: '4px 8px',
+                background: '#334155',
+                color: '#e2e8f0',
+                border: '1px solid #64748b',
+                borderRadius: 5,
+                fontSize: 11,
+                fontWeight: 'bold',
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              使い方・マニュアル
+            </button>
+          </div>
           <div style={{ fontSize: 12, color: '#9ca3af', marginTop: 4 }}>{statusMessage}</div>
         </div>
 
@@ -895,9 +1047,115 @@ export function App() {
 
         {/* ステップ3：画像を保存する */}
         <section style={{ ...cardStyle, opacity: metadata ? 1 : 0.5 }}>
-          <div style={stepTitleStyle}>③ 画像を保存する（背景透過PNG）</div>
+          <div style={stepTitleStyle}>③ 画像を保存する（PNG）</div>
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          {/* 出力サイズ・比率 */}
+          <div>
+            <div style={{ fontSize: 11, color: '#9ca3af', marginBottom: 4 }}>出力サイズ・比率</div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
+              {[
+                { id: 'viewport' as const, label: '画面そのまま' },
+                { id: 'square' as const, label: '正方形 (1024)' },
+                { id: 'portrait' as const, label: '縦長 (9:16)' },
+                { id: 'landscape' as const, label: '横長 (16:9)' },
+              ].map((opt) => (
+                <button
+                  key={opt.id}
+                  onClick={() =>
+                    setParams((prev) => ({
+                      ...prev,
+                      exportOptions: { ...prev.exportOptions, aspectPreset: opt.id },
+                    }))
+                  }
+                  style={{
+                    padding: '5px 4px',
+                    fontSize: 11,
+                    cursor: 'pointer',
+                    background: params.exportOptions.aspectPreset === opt.id ? '#3b82f6' : '#2e2e38',
+                    color: '#fff',
+                    border: 'none',
+                    borderRadius: 4,
+                  }}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* 背景色指定 */}
+          <div>
+            <div style={{ fontSize: 11, color: '#9ca3af', marginBottom: 4 }}>出力時の背景色</div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 4 }}>
+              {[
+                { value: 'transparent', label: '透過' },
+                { value: '#ffffff', label: '白' },
+                { value: '#111827', label: '黒' },
+                { value: '#00ff00', label: '緑(GB)' },
+              ].map((bg) => (
+                <button
+                  key={bg.value}
+                  onClick={() =>
+                    setParams((prev) => ({
+                      ...prev,
+                      exportOptions: { ...prev.exportOptions, backgroundColor: bg.value },
+                    }))
+                  }
+                  style={{
+                    padding: '4px',
+                    fontSize: 11,
+                    cursor: 'pointer',
+                    background: params.exportOptions.backgroundColor === bg.value ? '#3b82f6' : '#2e2e38',
+                    color: '#fff',
+                    border: 'none',
+                    borderRadius: 4,
+                  }}
+                >
+                  {bg.label}
+                </button>
+              ))}
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 6 }}>
+              <span style={{ fontSize: 11, color: '#cbd5e1' }}>任意色:</span>
+              <input
+                type="color"
+                value={params.exportOptions.backgroundColor === 'transparent' ? '#ffffff' : params.exportOptions.backgroundColor}
+                onChange={(e) =>
+                  setParams((prev) => ({
+                    ...prev,
+                    exportOptions: { ...prev.exportOptions, backgroundColor: e.target.value },
+                  }))
+                }
+                style={{ width: 28, height: 22, border: 'none', background: 'transparent', cursor: 'pointer' }}
+              />
+              <span style={{ fontSize: 11, color: '#9ca3af' }}>
+                {params.exportOptions.backgroundColor === 'transparent' ? '背景透過' : params.exportOptions.backgroundColor}
+              </span>
+            </div>
+          </div>
+
+          {/* 自動トリミング */}
+          <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: '#e2e8f0', cursor: 'pointer' }}>
+            <input
+              type="checkbox"
+              checked={params.exportOptions.autoTrim}
+              onChange={(e) =>
+                setParams((prev) => ({
+                  ...prev,
+                  exportOptions: { ...prev.exportOptions, autoTrim: e.target.checked },
+                }))
+              }
+            />
+            自動トリミング（周囲の余白をカット）
+          </label>
+          {params.exportOptions.autoTrim && params.exportOptions.aspectPreset !== 'viewport' && (
+            <div style={{ fontSize: 10, color: '#fbbf24', marginTop: -4 }}>
+              ※自動トリミングON時は余白が切り詰められるため、指定比率の固定サイズにはなりません。
+            </div>
+          )}
+
+          {/* 保存ボタン */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 4 }}>
             <button
               disabled={!metadata}
               onClick={() => handleExport2D('normal')}
@@ -933,7 +1191,7 @@ export function App() {
             </div>
           </div>
 
-          <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 6 }}>
             <div style={{ fontSize: 11, color: '#9ca3af' }}>ドット絵の細かさ</div>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 4 }}>
               {[
@@ -970,11 +1228,10 @@ export function App() {
         <section style={cardStyle}>
           <div style={stepTitleStyle}>マイポーズ＆設定の保存・復元</div>
 
-          {/* ブラウザ内保存フォーム */}
           <div style={{ display: 'flex', gap: 6 }}>
             <input
               type="text"
-              placeholder="ポーズ名（例：配信用笑顔）"
+              placeholder="ポーズ名（カメラ視点も保存）"
               value={myPoseNameInput}
               onChange={(e) => setMyPoseNameInput(e.target.value)}
               disabled={!metadata}
@@ -1007,7 +1264,6 @@ export function App() {
             </button>
           </div>
 
-          {/* 保存済みマイポーズ一覧 */}
           {myPoses.length > 0 ? (
             <div
               style={{
@@ -1060,31 +1316,16 @@ export function App() {
                         />
                         <button
                           onClick={() => handleCommitRenameMyPose(item.id)}
-                          style={{
-                            ...miniBtnStyle,
-                            background: '#10b981',
-                            color: '#fff',
-                            border: 'none',
-                          }}
+                          style={{ ...miniBtnStyle, background: '#10b981', color: '#fff', border: 'none' }}
                         >
                           保存
                         </button>
-                        <button
-                          onClick={handleCancelRenameMyPose}
-                          style={miniBtnStyle}
-                        >
+                        <button onClick={handleCancelRenameMyPose} style={miniBtnStyle}>
                           取消
                         </button>
                       </div>
                     ) : (
-                      <div
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          gap: 4,
-                        }}
-                      >
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
                         <span
                           style={{
                             fontSize: 11,
@@ -1115,7 +1356,6 @@ export function App() {
                           <button
                             disabled={!metadata}
                             onClick={() => handleOverwriteMyPose(item)}
-                            title="現在の調整内容でこのマイポーズを上書き保存"
                             style={{
                               ...miniBtnStyle,
                               background: metadata ? '#0f766e' : '#334155',
@@ -1126,20 +1366,12 @@ export function App() {
                           >
                             上書き
                           </button>
-                          <button
-                            onClick={() => handleStartRenameMyPose(item)}
-                            style={miniBtnStyle}
-                          >
+                          <button onClick={() => handleStartRenameMyPose(item)} style={miniBtnStyle}>
                             改名
                           </button>
                           <button
                             onClick={() => handleDeleteMyPose(item.id, item.name)}
-                            style={{
-                              ...miniBtnStyle,
-                              background: '#7f1d1d',
-                              color: '#fecaca',
-                              border: 'none',
-                            }}
+                            style={{ ...miniBtnStyle, background: '#7f1d1d', color: '#fecaca', border: 'none' }}
                           >
                             削除
                           </button>
@@ -1156,7 +1388,6 @@ export function App() {
             </div>
           )}
 
-          {/* JSONファイル保存・復元ボタン */}
           <div style={{ paddingTop: 6, borderTop: '1px solid #32323e', display: 'flex', flexDirection: 'column', gap: 6 }}>
             <div style={{ fontSize: 11, color: '#9ca3af' }}>JSONファイル（バックアップ・他PC移行用）</div>
             <input
@@ -1221,8 +1452,82 @@ export function App() {
 
         {/* 詳細設定（折りたたみ） */}
         <details style={{ fontSize: 12, color: '#cbd5e1', background: '#1e1e26', padding: 10, borderRadius: 6 }}>
-          <summary style={{ cursor: 'pointer', fontWeight: 'bold' }}>細かい設定（腕・手首・頭・首・腰の微調整）</summary>
+          <summary style={{ cursor: 'pointer', fontWeight: 'bold' }}>細かい設定（角度微調整・照明・線画）</summary>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 10 }}>
+            {/* 照明調整 */}
+            <div style={{ padding: 8, background: '#16161c', borderRadius: 6, display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span style={{ fontWeight: 'bold', fontSize: 11, color: '#93c5fd' }}>照明（明るさ・光の向き）</span>
+                <button
+                  onClick={() => setParams((prev) => ({ ...prev, lighting: DEFAULT_LIGHTING }))}
+                  style={miniBtnStyle}
+                >
+                  リセット
+                </button>
+              </div>
+              <div>
+                <label style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11 }}>
+                  <span>全体の明るさ（環境光）</span>
+                  <span>{params.lighting.ambientIntensity.toFixed(2)}</span>
+                </label>
+                <input
+                  type="range"
+                  min={0.4}
+                  max={1.8}
+                  step={0.05}
+                  value={params.lighting.ambientIntensity}
+                  onChange={(e) =>
+                    setParams((prev) => ({
+                      ...prev,
+                      lighting: { ...prev.lighting, ambientIntensity: parseFloat(e.target.value) },
+                    }))
+                  }
+                  style={{ width: '100%' }}
+                />
+              </div>
+              <div>
+                <label style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11 }}>
+                  <span>主光源の強さ</span>
+                  <span>{params.lighting.dirIntensity.toFixed(2)}</span>
+                </label>
+                <input
+                  type="range"
+                  min={0}
+                  max={2.2}
+                  step={0.05}
+                  value={params.lighting.dirIntensity}
+                  onChange={(e) =>
+                    setParams((prev) => ({
+                      ...prev,
+                      lighting: { ...prev.lighting, dirIntensity: parseFloat(e.target.value) },
+                    }))
+                  }
+                  style={{ width: '100%' }}
+                />
+              </div>
+              <div>
+                <label style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11 }}>
+                  <span>光の向き（水平角度）</span>
+                  <span>{params.lighting.lightAzimuthDeg}°</span>
+                </label>
+                <input
+                  type="range"
+                  min={-180}
+                  max={180}
+                  step={5}
+                  value={params.lighting.lightAzimuthDeg}
+                  onChange={(e) =>
+                    setParams((prev) => ({
+                      ...prev,
+                      lighting: { ...prev.lighting, lightAzimuthDeg: Number(e.target.value) },
+                    }))
+                  }
+                  style={{ width: '100%' }}
+                />
+              </div>
+            </div>
+
+            {/* 角度微調整 */}
             <div style={{ padding: 8, background: '#16161c', borderRadius: 6, display: 'flex', flexDirection: 'column', gap: 8 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <span style={{ fontWeight: 'bold', fontSize: 11, color: '#93c5fd' }}>ポーズ角度の微調整</span>
@@ -1445,6 +1750,88 @@ export function App() {
           </div>
         </details>
       </aside>
+
+      {/* アプリ内操作マニュアルモーダル */}
+      {showManual && (
+        <div
+          onClick={() => setShowManual(false)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(0, 0, 0, 0.72)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 1000,
+            padding: 20,
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              background: '#1e1e26',
+              color: '#f1f5f9',
+              border: '1px solid #475569',
+              borderRadius: 10,
+              maxWidth: 680,
+              width: '100%',
+              maxHeight: '85vh',
+              overflowY: 'auto',
+              padding: '20px 24px',
+              lineHeight: 1.65,
+              fontSize: 13,
+              textAlign: 'left',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+              <h3 style={{ margin: 0, fontSize: 18, color: '#93c5fd' }}>VRoid かんたん画像メーカー 操作マニュアル</h3>
+              <button
+                onClick={() => setShowManual(false)}
+                style={{
+                  padding: '4px 10px',
+                  background: '#334155',
+                  color: '#fff',
+                  border: 'none',
+                  borderRadius: 4,
+                  cursor: 'pointer',
+                }}
+              >
+                閉じる
+              </button>
+            </div>
+
+            <h4 style={manualHeadingStyle}>1. 基本の使い方（3ステップ）</h4>
+            <ol style={{ margin: '0 0 12px', paddingLeft: 20 }}>
+              <li><strong>キャラを選ぶ：</strong>VRoid Studioから書き出した <code>.vrm</code> ファイルを画面へドラッグ＆ドロップするか、「ファイルを選択する」から読み込みます（<code>.vroid</code> は非対応です）。</li>
+              <li><strong>ポーズと表情を決める：</strong>10種類のポーズと「かんたん表情ボタン」を選びます。画面下部のボタンやマウスドラッグでカメラの向き・ズームを調整できます。</li>
+              <li><strong>画像を保存する：</strong>「そのまま画像」「線画」「ドット絵」のいずれかを押すと、PNG画像がダウンロードフォルダへ保存されます。</li>
+            </ol>
+
+            <h4 style={manualHeadingStyle}>2. 出力サイズ・背景色・自動トリミング</h4>
+            <ul style={{ margin: '0 0 12px', paddingLeft: 20 }}>
+              <li><strong>出力サイズ・比率：</strong>「正方形 (1024)」「縦長 (9:16)」「横長 (16:9)」を選ぶと、3D画面上に点線の出力枠ガイドが表示されます。枠内にキャラを収めて保存してください。</li>
+              <li><strong>背景色：</strong>デフォルトは「透過」です。SNSアイコン用の白・黒・任意色、動画合成用の緑（グリーンバック）も選択できます。</li>
+              <li><strong>自動トリミング：</strong>ONにすると周囲の透明余白を自動カットします（固定サイズで書き出したい場合はOFFにしてください）。</li>
+            </ul>
+
+            <h4 style={manualHeadingStyle}>3. マイポーズ保存とJSONバックアップ</h4>
+            <ul style={{ margin: '0 0 12px', paddingLeft: 20 }}>
+              <li><strong>ブラウザ内保存（マイポーズ）：</strong>名前を付けて「新規登録」すると、ポーズ・角度微調整・表情・照明・カメラ視点をブラウザ内に保存します。「適用」「上書き」「改名」「削除」が可能です。</li>
+              <li><strong>JSONバックアップ：</strong>ブラウザ履歴の削除や別PCへの移行に備え、「一覧をJSON保存」でバックアップできます。「JSONを読込」は1件設定と一覧バックアップを自動判別します。</li>
+            </ul>
+
+            <h4 style={manualHeadingStyle}>4. 細かい設定（照明・角度微調整）</h4>
+            <ul style={{ margin: '0 0 12px', paddingLeft: 20 }}>
+              <li><strong>照明：</strong>全体の明るさ（環境光）、主光源の強さ、光の水平角度を調整できます。</li>
+              <li><strong>ポーズ角度の微調整：</strong>右腕・左腕（上腕／前腕／手首）および頭・首・腰の角度をプリセットに加算調整できます。腕が服にめり込む場合の回避に便利です。</li>
+            </ul>
+
+            <div style={{ fontSize: 11, color: '#94a3b8', borderTop: '1px solid #334155', paddingTop: 10 }}>
+              ※本ツールはすべての処理をブラウザ内だけで実行します。読み込んだ .vrm ファイルや保存した設定が外部サーバーへ送信されることはありません。
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -1462,6 +1849,14 @@ const stepTitleStyle: React.CSSProperties = {
   fontSize: 13,
   fontWeight: 'bold',
   color: '#93c5fd',
+};
+
+const manualHeadingStyle: React.CSSProperties = {
+  margin: '12px 0 6px',
+  fontSize: 14,
+  color: '#bfdbfe',
+  borderBottom: '1px solid #334155',
+  paddingBottom: 4,
 };
 
 const camBtnStyle: React.CSSProperties = {

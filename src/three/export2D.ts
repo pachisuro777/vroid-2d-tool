@@ -1,126 +1,137 @@
 import * as THREE from 'three';
-import type { Export2DMode, Export2DOptions } from '../types/character';
+import type { Export2DMode, Export2DOptions, ExportAspectPreset } from '../types/character';
+
+const ASPECT_DIMENSIONS: Record<Exclude<ExportAspectPreset, 'viewport'>, { width: number; height: number }> = {
+  square: { width: 1024, height: 1024 },
+  portrait: { width: 1080, height: 1920 },
+  landscape: { width: 1920, height: 1080 },
+};
 
 /**
- * 現在のシーンを透過PNGとして2D変換出力する
+ * 透明余白を検出し、指定パディングを残して自動トリミングする
  */
-export function renderTo2DDataURL(
-  renderer: THREE.WebGLRenderer,
-  scene: THREE.Scene,
-  camera: THREE.Camera,
-  mode: Export2DMode,
-  options: Export2DOptions
-): string {
-  const { pixelSize, colorSteps, edgeThreshold } = options;
+function trimTransparentCanvas(source: HTMLCanvasElement, padding: number, isPixelArt: boolean): HTMLCanvasElement {
+  const ctx = source.getContext('2d');
+  if (!ctx) return source;
 
-  const prevBackground = scene.background;
-  const prevClearAlpha = renderer.getClearAlpha();
+  const { width, height } = source;
+  const { data } = ctx.getImageData(0, 0, width, height);
 
-  // 背景を透過にして通常レンダリング（MToonや透過テクスチャをそのまま活かす）
-  scene.background = null;
-  renderer.setClearAlpha(0);
+  let minX = width;
+  let minY = height;
+  let maxX = -1;
+  let maxY = -1;
 
-  let dataURL = '';
-
-  try {
-    renderer.render(scene, camera);
-
-    if (mode === 'normal') {
-      dataURL = renderer.domElement.toDataURL('image/png');
-    } else if (mode === 'lineart') {
-      dataURL = extractLuminanceLineArt(renderer.domElement, edgeThreshold);
-    } else if (mode === 'pixel') {
-      dataURL = pixelateCanvas(renderer.domElement, pixelSize, colorSteps);
-    }
-  } finally {
-    scene.background = prevBackground;
-    renderer.setClearAlpha(prevClearAlpha);
-    renderer.render(scene, camera);
-  }
-
-  return dataURL;
-}
-
-/**
- * 通常レンダリング結果の「輝度」と「アルファ輪郭」からSobelエッジを抽出
- * （MeshNormalMaterialを使わないため、まつ毛や髪の透過板ポリゴン枠が出ない）
- */
-function extractLuminanceLineArt(source: HTMLCanvasElement, threshold: number): string {
-  const w = source.width;
-  const h = source.height;
-  const canvas = document.createElement('canvas');
-  canvas.width = w;
-  canvas.height = h;
-  const ctx = canvas.getContext('2d')!;
-  ctx.drawImage(source, 0, 0);
-
-  const src = ctx.getImageData(0, 0, w, h).data;
-  const outImg = ctx.createImageData(w, h);
-  const dst = outImg.data;
-
-  // 輝度とアルファを事前配列化（計算高速化）
-  const luma = new Float32Array(w * h);
-  const alpha = new Float32Array(w * h);
-  for (let i = 0; i < w * h; i++) {
-    const p = i * 4;
-    const a = src[p + 3];
-    alpha[i] = a;
-    // 透過領域は輝度0扱いにして背景境界を明確化
-    luma[i] = a > 16 ? 0.299 * src[p] + 0.587 * src[p + 1] + 0.114 * src[p + 2] : 0;
-  }
-
-  const sobelAt = (arr: Float32Array, x: number, y: number): number => {
-    const tl = arr[(y - 1) * w + (x - 1)];
-    const tc = arr[(y - 1) * w + x];
-    const tr = arr[(y - 1) * w + (x + 1)];
-    const ml = arr[y * w + (x - 1)];
-    const mr = arr[y * w + (x + 1)];
-    const bl = arr[(y + 1) * w + (x - 1)];
-    const bc = arr[(y + 1) * w + x];
-    const br = arr[(y + 1) * w + (x + 1)];
-
-    const gx = -tl + tr - 2 * ml + 2 * mr - bl + br;
-    const gy = -tl - 2 * tc - tr + bl + 2 * bc + br;
-    return Math.sqrt(gx * gx + gy * gy);
-  };
-
-  for (let y = 1; y < h - 1; y++) {
-    for (let x = 1; x < w - 1; x++) {
-      const idx = y * w + x;
-      const alphaGrad = sobelAt(alpha, x, y);
-      const lumaGrad = alpha[idx] > 16 ? sobelAt(luma, x, y) : 0;
-      const strength = Math.max(lumaGrad, alphaGrad * 0.65);
-
-      const p = idx * 4;
-      if (strength > threshold) {
-        // 強さに応じて線の濃さ（アンチエイリアス風アルファ）を滑らかに制御
-        const lineAlpha = Math.min(255, Math.round(((strength - threshold) / (threshold * 0.8 + 1)) * 255));
-        dst[p] = 24;
-        dst[p + 1] = 24;
-        dst[p + 2] = 30;
-        dst[p + 3] = Math.max(120, lineAlpha);
-      } else {
-        dst[p + 3] = 0;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const alpha = data[(y * width + x) * 4 + 3];
+      if (alpha > 8) {
+        if (x < minX) minX = x;
+        if (y < minY) minY = y;
+        if (x > maxX) maxX = x;
+        if (y > maxY) maxY = y;
       }
     }
   }
 
-  ctx.putImageData(outImg, 0, 0);
-  return canvas.toDataURL('image/png');
+  // 完全に透明な場合はそのまま返す
+  if (maxX < minX || maxY < minY) return source;
+
+  const cropX = Math.max(0, minX - padding);
+  const cropY = Math.max(0, minY - padding);
+  const cropW = Math.min(width - cropX, maxX - minX + 1 + padding * 2);
+  const cropH = Math.min(height - cropY, maxY - minY + 1 + padding * 2);
+
+  const trimmed = document.createElement('canvas');
+  trimmed.width = cropW;
+  trimmed.height = cropH;
+  const tCtx = trimmed.getContext('2d');
+  if (!tCtx) return source;
+
+  tCtx.imageSmoothingEnabled = !isPixelArt;
+  tCtx.drawImage(source, cropX, cropY, cropW, cropH, 0, 0, cropW, cropH);
+  return trimmed;
 }
 
 /**
- * 低解像度化・減色（量子化）・アルファ2値化・1pxアウトラインでドット画を生成
+ * 線画抽出（Sobelフィルタによるエッジ検出・背景透過維持）
  */
-function pixelateCanvas(source: HTMLCanvasElement, targetHeight: number, colorSteps: number): string {
-  const aspect = source.width / source.height;
-  const smallH = Math.max(32, Math.round(targetHeight));
-  const smallW = Math.max(1, Math.round(smallH * aspect));
+function applyLineartFilter(source: HTMLCanvasElement, threshold: number): HTMLCanvasElement {
+  const { width, height } = source;
+  const srcCtx = source.getContext('2d');
+  if (!srcCtx) return source;
+
+  const srcData = srcCtx.getImageData(0, 0, width, height).data;
+  const outCanvas = document.createElement('canvas');
+  outCanvas.width = width;
+  outCanvas.height = height;
+  const outCtx = outCanvas.getContext('2d');
+  if (!outCtx) return source;
+
+  const outImg = outCtx.createImageData(width, height);
+  const out = outImg.data;
+
+  const luma = new Float32Array(width * height);
+  for (let i = 0; i < width * height; i++) {
+    const idx = i * 4;
+    const a = srcData[idx + 3] / 255;
+    luma[i] = (0.299 * srcData[idx] + 0.587 * srcData[idx + 1] + 0.114 * srcData[idx + 2]) * a;
+  }
+
+  for (let y = 1; y < height - 1; y++) {
+    for (let x = 1; x < width - 1; x++) {
+      const i = y * width + x;
+      const alpha = srcData[i * 4 + 3];
+      if (alpha < 10) continue;
+
+      const tl = luma[(y - 1) * width + (x - 1)];
+      const tc = luma[(y - 1) * width + x];
+      const tr = luma[(y - 1) * width + (x + 1)];
+      const ml = luma[y * width + (x - 1)];
+      const mr = luma[y * width + (x + 1)];
+      const bl = luma[(y + 1) * width + (x - 1)];
+      const bc = luma[(y + 1) * width + x];
+      const br = luma[(y + 1) * width + (x + 1)];
+
+      const gx = -tl + tr - 2 * ml + 2 * mr - bl + br;
+      const gy = -tl - 2 * tc - tr + bl + 2 * bc + br;
+      const mag = Math.sqrt(gx * gx + gy * gy);
+
+      // 外周（アルファ境界）も線として拾う
+      const aL = srcData[(y * width + (x - 1)) * 4 + 3];
+      const aR = srcData[(y * width + (x + 1)) * 4 + 3];
+      const aT = srcData[((y - 1) * width + x) * 4 + 3];
+      const aB = srcData[((y + 1) * width + x) * 4 + 3];
+      const isSilhouette = aL < 20 || aR < 20 || aT < 20 || aB < 20;
+
+      if (mag > threshold || isSilhouette) {
+        const idx = i * 4;
+        out[idx] = 24;
+        out[idx + 1] = 24;
+        out[idx + 2] = 32;
+        out[idx + 3] = 255;
+      }
+    }
+  }
+
+  outCtx.putImageData(outImg, 0, 0);
+  return outCanvas;
+}
+
+/**
+ * ドット絵変換（縮小→減色→ニアレストネイバー拡大）
+ */
+function applyPixelFilter(source: HTMLCanvasElement, pixelHeight: number, colorSteps: number): HTMLCanvasElement {
+  const { width, height } = source;
+  const smallH = Math.max(16, Math.min(height, pixelHeight));
+  const smallW = Math.max(16, Math.round((width / height) * smallH));
 
   const smallCanvas = document.createElement('canvas');
   smallCanvas.width = smallW;
   smallCanvas.height = smallH;
-  const sCtx = smallCanvas.getContext('2d')!;
+  const sCtx = smallCanvas.getContext('2d');
+  if (!sCtx) return source;
+
   sCtx.imageSmoothingEnabled = false;
   sCtx.drawImage(source, 0, 0, smallW, smallH);
 
@@ -131,44 +142,110 @@ function pixelateCanvas(source: HTMLCanvasElement, targetHeight: number, colorSt
   for (let i = 0; i < data.length; i += 4) {
     if (data[i + 3] < 128) {
       data[i + 3] = 0;
-    } else {
-      data[i] = Math.round(data[i] / step) * step;
-      data[i + 1] = Math.round(data[i + 1] / step) * step;
-      data[i + 2] = Math.round(data[i + 2] / step) * step;
-      data[i + 3] = 255;
+      continue;
     }
+    data[i] = Math.round(data[i] / step) * step;
+    data[i + 1] = Math.round(data[i + 1] / step) * step;
+    data[i + 2] = Math.round(data[i + 2] / step) * step;
+    data[i + 3] = 255;
   }
-
-  // 1pxの外周アウトライン描画
-  const copy = new Uint8ClampedArray(data);
-  for (let y = 1; y < smallH - 1; y++) {
-    for (let x = 1; x < smallW - 1; x++) {
-      const idx = (y * smallW + x) * 4;
-      if (copy[idx + 3] === 0) {
-        const hasOpaqueNeighbor =
-          copy[((y - 1) * smallW + x) * 4 + 3] > 0 ||
-          copy[((y + 1) * smallW + x) * 4 + 3] > 0 ||
-          copy[(y * smallW + (x - 1)) * 4 + 3] > 0 ||
-          copy[(y * smallW + (x + 1)) * 4 + 3] > 0;
-        if (hasOpaqueNeighbor) {
-          data[idx] = 24;
-          data[idx + 1] = 24;
-          data[idx + 2] = 32;
-          data[idx + 3] = 255;
-        }
-      }
-    }
-  }
-
   sCtx.putImageData(img, 0, 0);
 
-  // 保存・視認性用に4倍ニアレストネイバー拡大
   const outCanvas = document.createElement('canvas');
-  outCanvas.width = smallW * 4;
-  outCanvas.height = smallH * 4;
-  const oCtx = outCanvas.getContext('2d')!;
-  oCtx.imageSmoothingEnabled = false;
-  oCtx.drawImage(smallCanvas, 0, 0, outCanvas.width, outCanvas.height);
+  outCanvas.width = width;
+  outCanvas.height = height;
+  const outCtx = outCanvas.getContext('2d');
+  if (!outCtx) return smallCanvas;
 
-  return outCanvas.toDataURL('image/png');
+  outCtx.imageSmoothingEnabled = false;
+  outCtx.drawImage(smallCanvas, 0, 0, width, height);
+  return outCanvas;
+}
+
+/**
+ * 指定された背景色を最終キャンバスへ合成する
+ */
+function compositeBackground(source: HTMLCanvasElement, backgroundColor: string, isPixelArt: boolean): HTMLCanvasElement {
+  if (!backgroundColor || backgroundColor === 'transparent') {
+    return source;
+  }
+  const out = document.createElement('canvas');
+  out.width = source.width;
+  out.height = source.height;
+  const ctx = out.getContext('2d');
+  if (!ctx) return source;
+
+  ctx.fillStyle = backgroundColor;
+  ctx.fillRect(0, 0, out.width, out.height);
+  ctx.imageSmoothingEnabled = !isPixelArt;
+  ctx.drawImage(source, 0, 0);
+  return out;
+}
+
+/**
+ * 3Dシーンを2D画像（PNG DataURL）として書き出す
+ */
+export function renderTo2DDataURL(
+  renderer: THREE.WebGLRenderer,
+  scene: THREE.Scene,
+  camera: THREE.PerspectiveCamera,
+  mode: Export2DMode,
+  options: Export2DOptions
+): string {
+  const prevBackground = scene.background;
+  const prevClearAlpha = renderer.getClearAlpha();
+  const prevPixelRatio = renderer.getPixelRatio();
+  const prevSize = new THREE.Vector2();
+  renderer.getSize(prevSize);
+  const prevAspect = camera.aspect;
+
+  const targetDim =
+    options.aspectPreset === 'viewport'
+      ? { width: Math.max(1, Math.round(prevSize.x)), height: Math.max(1, Math.round(prevSize.y)) }
+      : ASPECT_DIMENSIONS[options.aspectPreset];
+
+  try {
+    // 1. 透過背景＋指定解像度で一時レンダリング
+    scene.background = null;
+    renderer.setClearColor(0x000000, 0);
+    renderer.setPixelRatio(1);
+    renderer.setSize(targetDim.width, targetDim.height, false);
+    camera.aspect = targetDim.width / targetDim.height;
+    camera.updateProjectionMatrix();
+    renderer.render(scene, camera);
+
+    const baseCanvas = document.createElement('canvas');
+    baseCanvas.width = targetDim.width;
+    baseCanvas.height = targetDim.height;
+    const baseCtx = baseCanvas.getContext('2d');
+    if (baseCtx) {
+      baseCtx.drawImage(renderer.domElement, 0, 0, targetDim.width, targetDim.height);
+    }
+
+    // 2. フィルタ処理（背景透過の状態で実行）
+    let processed: HTMLCanvasElement = baseCanvas;
+    if (mode === 'lineart') {
+      processed = applyLineartFilter(baseCanvas, options.edgeThreshold);
+    } else if (mode === 'pixel') {
+      processed = applyPixelFilter(baseCanvas, options.pixelSize, options.colorSteps);
+    }
+
+    // 3. 自動トリミング（任意）
+    if (options.autoTrim) {
+      processed = trimTransparentCanvas(processed, 20, mode === 'pixel');
+    }
+
+    // 4. 背景色合成（透過以外が指定された場合）
+    const finalCanvas = compositeBackground(processed, options.backgroundColor, mode === 'pixel');
+    return finalCanvas.toDataURL('image/png');
+  } finally {
+    // ビューポートの状態を確実に復元
+    scene.background = prevBackground;
+    renderer.setClearAlpha(prevClearAlpha);
+    renderer.setPixelRatio(prevPixelRatio);
+    renderer.setSize(prevSize.x, prevSize.y, false);
+    camera.aspect = prevAspect;
+    camera.updateProjectionMatrix();
+    renderer.render(scene, camera);
+  }
 }
