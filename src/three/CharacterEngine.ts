@@ -179,13 +179,21 @@ export class CharacterEngine {
     this.controls.update();
   }
 
+  /**
+   * VRM 1.0 座標系（+Z正面 / +X左 / +Y上）を基準にボーン回転を適用。
+   * VRM 0.x モデルの場合はローカルの X軸・Z軸 が反転しているため自動で符号補正を行う。
+   */
   private setBoneRotation(boneName: VRMHumanBoneName, xDeg: number, yDeg: number, zDeg: number): void {
     const node = this.currentVrm?.humanoid?.getNormalizedBoneNode(boneName);
     if (!node) return;
+
+    const isVrm0 = this.currentVrm?.meta?.metaVersion === '0';
+    const signXZ = isVrm0 ? -1 : 1;
+
     node.rotation.set(
-      THREE.MathUtils.degToRad(xDeg),
+      THREE.MathUtils.degToRad(xDeg * signXZ),
       THREE.MathUtils.degToRad(yDeg),
-      THREE.MathUtils.degToRad(zDeg)
+      THREE.MathUtils.degToRad(zDeg * signXZ)
     );
   }
 
@@ -224,7 +232,7 @@ export class CharacterEngine {
         break;
 
       case 'wave':
-        // 手をふるポーズ
+        // 手をふるポーズ（右手を上げる）
         this.setBoneRotation('leftUpperArm', 0, 0, -armDownDeg);
         this.setBoneRotation('leftLowerArm', 0, -10, -5);
         this.setBoneRotation('rightUpperArm', 0, 15, -30);
@@ -244,7 +252,7 @@ export class CharacterEngine {
         break;
 
       case 'handsOnHips':
-        // 腰に手を当てる（自信満々ポーズ）
+        // 腰に手を当てる
         this.setBoneRotation('leftUpperArm', 0, -8, -44);
         this.setBoneRotation('leftLowerArm', 0, -78, -22);
         this.setBoneRotation('rightUpperArm', 0, 8, 44);
@@ -255,14 +263,13 @@ export class CharacterEngine {
         break;
 
       case 'guts':
-        // ガッツポーズ
+        // ガッツポーズ（右腕を曲げて握る）
         this.setBoneRotation('leftUpperArm', 0, 0, -armDownDeg);
         this.setBoneRotation('leftLowerArm', 0, -15, 0);
         this.setBoneRotation('rightUpperArm', -10, 28, 12);
         this.setBoneRotation('rightLowerArm', 0, 110, 0);
         this.setBoneRotation('spine', 0, -8, 0);
         this.setBoneRotation('head', -4, 8, 0);
-        // 右手の指を軽く握る（指ボーンがあるモデルのみ適用）
         this.setBoneRotation('rightIndexProximal', 0, 0, 70);
         this.setBoneRotation('rightIndexIntermediate', 0, 0, 70);
         this.setBoneRotation('rightMiddleProximal', 0, 0, 75);
@@ -298,13 +305,12 @@ export class CharacterEngine {
         break;
 
       case 'peace':
-        // ピースポーズ（指ボーンがあるモデルではVサインを形成）
+        // ピースポーズ
         this.setBoneRotation('leftUpperArm', 0, 0, -armDownDeg);
         this.setBoneRotation('leftLowerArm', 0, -10, -5);
         this.setBoneRotation('rightUpperArm', -10, 22, 18);
         this.setBoneRotation('rightLowerArm', 15, 110, 0);
         this.setBoneRotation('head', 0, -6, 6);
-        // 薬指・小指・親指を折り、人差し指・中指を広げる
         this.setBoneRotation('rightIndexProximal', 0, -12, 0);
         this.setBoneRotation('rightMiddleProximal', 0, 12, 0);
         this.setBoneRotation('rightRingProximal', 0, 0, 80);
