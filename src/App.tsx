@@ -26,6 +26,19 @@ const EXPRESSION_LABELS: Record<string, string> = {
   oh: '口：お',
 };
 
+const VALID_POSE_PRESETS: readonly PosePresetId[] = [
+  'relaxed',
+  'walk',
+  'wave',
+  'armsCrossed',
+  'handsOnHips',
+  'guts',
+  'bow',
+  'lookBack',
+  'peace',
+  'tpose',
+];
+
 interface ExpressionPreset {
   id: string;
   label: string;
@@ -44,6 +57,21 @@ const EXPRESSION_PRESETS: ExpressionPreset[] = [
   { id: 'shout', label: '叫び顔', weights: { angry: 0.75, surprised: 0.4, aa: 1.0 } },
 ];
 
+interface SavedSettingsFile {
+  app: 'vroid-2d-tool';
+  schemaVersion: 1;
+  savedAt: string;
+  posePreset: PosePresetId;
+  armDownDeg: number;
+  poseOffsets: PoseOffsets;
+  expressionWeights: Record<string, number>;
+  exportOptions: {
+    pixelSize: number;
+    colorSteps: number;
+    edgeThreshold: number;
+  };
+}
+
 function createZeroPoseOffsets(): PoseOffsets {
   return {
     rightUpperArm: { x: 0, y: 0, z: 0 },
@@ -55,6 +83,21 @@ function createZeroPoseOffsets(): PoseOffsets {
     head: { x: 0, y: 0, z: 0 },
     neck: { x: 0, y: 0, z: 0 },
     spine: { x: 0, y: 0, z: 0 },
+  };
+}
+
+function clampNumber(value: unknown, min: number, max: number, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, value));
+}
+
+function parseBoneOffset(raw: unknown, min: number, max: number): BoneOffset {
+  if (!raw || typeof raw !== 'object') return { x: 0, y: 0, z: 0 };
+  const obj = raw as Record<string, unknown>;
+  return {
+    x: Math.round(clampNumber(obj.x, min, max, 0)),
+    y: Math.round(clampNumber(obj.y, min, max, 0)),
+    z: Math.round(clampNumber(obj.z, min, max, 0)),
   };
 }
 
@@ -72,6 +115,7 @@ export function App() {
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<CharacterEngine | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const jsonInputRef = useRef<HTMLInputElement | null>(null);
 
   const [metadata, setMetadata] = useState<ModelMetadata | null>(null);
   const [statusMessage, setStatusMessage] = useState<string>('まずはキャラクターの .vrm ファイルを入れてください');
@@ -152,16 +196,137 @@ export function App() {
     }
   };
 
+  /** 現在の細かい設定と表情をJSONファイルとして保存 */
+  const handleSaveSettingsJson = () => {
+    if (!metadata) return;
+    setErrorMessage(null);
+
+    const payload: SavedSettingsFile = {
+      app: 'vroid-2d-tool',
+      schemaVersion: 1,
+      savedAt: new Date().toISOString(),
+      posePreset: params.posePreset,
+      armDownDeg: params.armDownDeg,
+      poseOffsets: params.poseOffsets,
+      expressionWeights: params.expressionWeights,
+      exportOptions: params.exportOptions,
+    };
+
+    const jsonText = JSON.stringify(payload, null, 2);
+    const blob = new Blob([jsonText], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `vroid_pose_settings_${Date.now()}.json`;
+    a.click();
+
+    URL.revokeObjectURL(url);
+    setStatusMessage('設定ファイル（.json）をダウンロードフォルダに保存しました');
+  };
+
+  /** JSONファイルから細かい設定と表情を復元 */
+  const loadSettingsJsonFile = async (file: File) => {
+    setErrorMessage(null);
+
+    if (!metadata) {
+      setErrorMessage('先にキャラクターの .vrm ファイルを読み込んでから、設定ファイル（.json）を読み込んでください。');
+      return;
+    }
+
+    try {
+      const text = await file.text();
+      const parsed: unknown = JSON.parse(text);
+
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('設定ファイルの構造が正しくありません。');
+      }
+
+      const data = parsed as Record<string, unknown>;
+      if (data.app && data.app !== 'vroid-2d-tool') {
+        throw new Error('このツールで保存された設定ファイルではありません。');
+      }
+
+      const nextPosePreset: PosePresetId =
+        typeof data.posePreset === 'string' &&
+        (VALID_POSE_PRESETS as readonly string[]).includes(data.posePreset)
+          ? (data.posePreset as PosePresetId)
+          : params.posePreset;
+
+      const nextArmDownDeg = Math.round(clampNumber(data.armDownDeg, 20, 82, params.armDownDeg));
+
+      const rawOffsets = (data.poseOffsets && typeof data.poseOffsets === 'object'
+        ? data.poseOffsets
+        : {}) as Record<string, unknown>;
+
+      const nextPoseOffsets: PoseOffsets = {
+        rightUpperArm: parseBoneOffset(rawOffsets.rightUpperArm, -90, 90),
+        rightLowerArm: parseBoneOffset(rawOffsets.rightLowerArm, -90, 90),
+        rightHand: parseBoneOffset(rawOffsets.rightHand, -90, 90),
+        leftUpperArm: parseBoneOffset(rawOffsets.leftUpperArm, -90, 90),
+        leftLowerArm: parseBoneOffset(rawOffsets.leftLowerArm, -90, 90),
+        leftHand: parseBoneOffset(rawOffsets.leftHand, -90, 90),
+        head: parseBoneOffset(rawOffsets.head, -45, 45),
+        neck: parseBoneOffset(rawOffsets.neck, -45, 45),
+        spine: parseBoneOffset(rawOffsets.spine, -45, 45),
+      };
+
+      // 現在のモデルに存在する表情のみを安全に復元
+      const rawExpressions = (data.expressionWeights && typeof data.expressionWeights === 'object'
+        ? data.expressionWeights
+        : {}) as Record<string, unknown>;
+      const nextExpressionWeights: Record<string, number> = {};
+      metadata.expressionNames.forEach((name) => {
+        nextExpressionWeights[name] = clampNumber(rawExpressions[name], 0, 1, 0);
+      });
+
+      const rawExport = (data.exportOptions && typeof data.exportOptions === 'object'
+        ? data.exportOptions
+        : {}) as Record<string, unknown>;
+      const nextExportOptions = {
+        pixelSize: Math.round(clampNumber(rawExport.pixelSize, 32, 256, params.exportOptions.pixelSize)),
+        colorSteps: Math.round(clampNumber(rawExport.colorSteps, 2, 32, params.exportOptions.colorSteps)),
+        edgeThreshold: Math.round(clampNumber(rawExport.edgeThreshold, 15, 90, params.exportOptions.edgeThreshold)),
+      };
+
+      setActiveExprPreset('custom');
+      setParams((prev) => ({
+        ...prev,
+        posePreset: nextPosePreset,
+        armDownDeg: nextArmDownDeg,
+        poseOffsets: nextPoseOffsets,
+        expressionWeights: nextExpressionWeights,
+        exportOptions: nextExportOptions,
+      }));
+      setStatusMessage(`設定を復元しました：${file.name}`);
+    } catch (err) {
+      console.error('JSON Load Error:', err);
+      const detail = err instanceof Error ? err.message : String(err);
+      setErrorMessage(`設定ファイル（.json）の読み込みに失敗しました。（詳細: ${detail}）`);
+    }
+  };
+
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) loadFile(file);
     e.target.value = '';
   };
 
+  const handleJsonFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) loadSettingsJsonFile(file);
+    e.target.value = '';
+  };
+
   const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     const file = e.dataTransfer.files?.[0];
-    if (file) loadFile(file);
+    if (!file) return;
+    if (file.name.toLowerCase().endsWith('.json')) {
+      loadSettingsJsonFile(file);
+    } else {
+      loadFile(file);
+    }
   };
 
   const handleExport2D = (mode: Export2DMode) => {
@@ -554,6 +719,55 @@ export function App() {
                 </button>
               ))}
             </div>
+          </div>
+        </section>
+
+        {/* 設定の保存・復元（JSON） */}
+        <section style={{ ...cardStyle, opacity: metadata ? 1 : 0.5 }}>
+          <div style={stepTitleStyle}>設定の保存・復元（JSON）</div>
+          <div style={{ fontSize: 11, color: '#9ca3af', lineHeight: 1.4 }}>
+            現在のポーズ・細かい角度・表情・出力設定をファイルに保存し、あとから復元できます。
+          </div>
+          <input
+            ref={jsonInputRef}
+            type="file"
+            accept=".json,application/json"
+            onChange={handleJsonFileChange}
+            style={{ display: 'none' }}
+          />
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+            <button
+              disabled={!metadata}
+              onClick={handleSaveSettingsJson}
+              style={{
+                padding: '8px 6px',
+                background: '#475569',
+                color: '#fff',
+                border: 'none',
+                borderRadius: 5,
+                fontSize: 12,
+                fontWeight: 'bold',
+                cursor: metadata ? 'pointer' : 'not-allowed',
+              }}
+            >
+              設定を保存
+            </button>
+            <button
+              disabled={!metadata}
+              onClick={() => jsonInputRef.current?.click()}
+              style={{
+                padding: '8px 6px',
+                background: '#4f46e5',
+                color: '#fff',
+                border: 'none',
+                borderRadius: 5,
+                fontSize: 12,
+                fontWeight: 'bold',
+                cursor: metadata ? 'pointer' : 'not-allowed',
+              }}
+            >
+              設定を読込
+            </button>
           </div>
         </section>
 
