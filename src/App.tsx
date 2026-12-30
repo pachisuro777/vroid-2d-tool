@@ -240,6 +240,9 @@ export function App() {
   // ブラウザ内マイポーズ管理
   const [myPoses, setMyPoses] = useState<SavedMyPose[]>(() => loadMyPosesFromStorage());
   const [myPoseNameInput, setMyPoseNameInput] = useState<string>('');
+  const [activeMyPoseId, setActiveMyPoseId] = useState<string | null>(null);
+  const [editingPoseId, setEditingPoseId] = useState<string | null>(null);
+  const [editingPoseName, setEditingPoseName] = useState<string>('');
 
   const [params, setParams] = useState<ViewerParams>({
     showSkeleton: false,
@@ -281,7 +284,15 @@ export function App() {
     }
   };
 
-  const applySnapshotToCurrentModel = (snapshot: PoseSnapshot, label: string) => {
+  const buildCurrentSnapshot = (): PoseSnapshot => ({
+    posePreset: params.posePreset,
+    armDownDeg: params.armDownDeg,
+    poseOffsets: params.poseOffsets,
+    expressionWeights: params.expressionWeights,
+    exportOptions: params.exportOptions,
+  });
+
+  const applySnapshotToCurrentModel = (snapshot: PoseSnapshot, label: string, poseId?: string) => {
     if (!metadata) {
       setErrorMessage('先にキャラクターの .vrm ファイルを読み込んでから設定を適用してください。');
       return;
@@ -292,6 +303,7 @@ export function App() {
     });
 
     setActiveExprPreset('custom');
+    setActiveMyPoseId(poseId ?? null);
     setParams((prev) => ({
       ...prev,
       posePreset: snapshot.posePreset,
@@ -331,6 +343,7 @@ export function App() {
       });
 
       setActiveExprPreset('neutral');
+      setActiveMyPoseId(null);
       setParams((prev) => ({
         ...prev,
         posePreset: 'relaxed',
@@ -347,7 +360,7 @@ export function App() {
     }
   };
 
-  /** ブラウザ内（localStorage）にマイポーズを保存 */
+  /** ブラウザ内（localStorage）にマイポーズを新規保存 */
   const handleSaveMyPose = () => {
     if (!metadata) return;
     setErrorMessage(null);
@@ -357,20 +370,71 @@ export function App() {
       id: `pose_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
       name: trimmedName,
       savedAt: new Date().toISOString(),
-      data: {
-        posePreset: params.posePreset,
-        armDownDeg: params.armDownDeg,
-        poseOffsets: params.poseOffsets,
-        expressionWeights: params.expressionWeights,
-        exportOptions: params.exportOptions,
-      },
+      data: buildCurrentSnapshot(),
     };
 
     const nextList = [newItem, ...myPoses];
     if (persistMyPoses(nextList)) {
       setMyPoseNameInput('');
+      setActiveMyPoseId(newItem.id);
       setStatusMessage(`マイポーズ「${trimmedName}」をブラウザに保存しました`);
     }
+  };
+
+  /** 登録済みマイポーズを現在の調整内容で上書き保存 */
+  const handleOverwriteMyPose = (item: SavedMyPose) => {
+    if (!metadata) return;
+    setErrorMessage(null);
+
+    const confirmed = window.confirm(
+      `マイポーズ「${item.name}」を現在のポーズ・細かい設定・表情で上書き保存しますか？`
+    );
+    if (!confirmed) return;
+
+    const nextList = myPoses.map((p) =>
+      p.id === item.id
+        ? {
+            ...p,
+            savedAt: new Date().toISOString(),
+            data: buildCurrentSnapshot(),
+          }
+        : p
+    );
+
+    if (persistMyPoses(nextList)) {
+      setActiveMyPoseId(item.id);
+      setStatusMessage(`マイポーズ「${item.name}」を現在の設定で上書き保存しました`);
+    }
+  };
+
+  /** マイポーズの名前変更を開始 */
+  const handleStartRenameMyPose = (item: SavedMyPose) => {
+    setErrorMessage(null);
+    setEditingPoseId(item.id);
+    setEditingPoseName(item.name);
+  };
+
+  /** マイポーズの名前変更を確定 */
+  const handleCommitRenameMyPose = (id: string) => {
+    setErrorMessage(null);
+    const trimmed = editingPoseName.trim();
+    if (!trimmed) {
+      setErrorMessage('ポーズ名を入力してください。');
+      return;
+    }
+
+    const nextList = myPoses.map((p) => (p.id === id ? { ...p, name: trimmed } : p));
+    if (persistMyPoses(nextList)) {
+      setEditingPoseId(null);
+      setEditingPoseName('');
+      setStatusMessage(`マイポーズ名を「${trimmed}」に変更しました`);
+    }
+  };
+
+  /** マイポーズの名前変更をキャンセル */
+  const handleCancelRenameMyPose = () => {
+    setEditingPoseId(null);
+    setEditingPoseName('');
   };
 
   /** ブラウザ内からマイポーズを削除 */
@@ -378,6 +442,8 @@ export function App() {
     setErrorMessage(null);
     const nextList = myPoses.filter((item) => item.id !== id);
     if (persistMyPoses(nextList)) {
+      if (activeMyPoseId === id) setActiveMyPoseId(null);
+      if (editingPoseId === id) handleCancelRenameMyPose();
       setStatusMessage(`マイポーズ「${name}」を削除しました`);
     }
   };
@@ -392,11 +458,7 @@ export function App() {
       schemaVersion: 1,
       type: 'single',
       savedAt: new Date().toISOString(),
-      posePreset: params.posePreset,
-      armDownDeg: params.armDownDeg,
-      poseOffsets: params.poseOffsets,
-      expressionWeights: params.expressionWeights,
-      exportOptions: params.exportOptions,
+      ...buildCurrentSnapshot(),
     };
 
     downloadJsonFile(payload, `vroid_pose_single_${Date.now()}.json`);
@@ -448,7 +510,6 @@ export function App() {
         exportOptions: params.exportOptions,
       };
 
-      // 一括バックアップJSONの自動判別
       if (data.type === 'bundle' || Array.isArray(data.items)) {
         const rawItems = Array.isArray(data.items) ? data.items : [];
         const existingIds = new Set(myPoses.map((p) => p.id));
@@ -480,7 +541,6 @@ export function App() {
         return;
       }
 
-      // 1件設定JSONとして適用
       const snapshot = parsePoseSnapshot(data, fallbackSnapshot);
       applySnapshotToCurrentModel(snapshot, file.name);
     } catch (err) {
@@ -943,7 +1003,7 @@ export function App() {
                 whiteSpace: 'nowrap',
               }}
             >
-              登録
+              新規登録
             </button>
           </div>
 
@@ -953,67 +1013,142 @@ export function App() {
               style={{
                 display: 'flex',
                 flexDirection: 'column',
-                gap: 4,
-                maxHeight: 140,
+                gap: 5,
+                maxHeight: 170,
                 overflowY: 'auto',
                 padding: 6,
                 background: '#16161c',
                 borderRadius: 6,
               }}
             >
-              {myPoses.map((item) => (
-                <div
-                  key={item.id}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 6,
-                    padding: '4px 6px',
-                    background: '#22222c',
-                    borderRadius: 4,
-                  }}
-                >
-                  <span
+              {myPoses.map((item) => {
+                const isEditing = editingPoseId === item.id;
+                const isActive = activeMyPoseId === item.id;
+                return (
+                  <div
+                    key={item.id}
                     style={{
-                      fontSize: 11,
-                      color: '#e2e8f0',
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
-                      flex: 1,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 4,
+                      padding: '5px 6px',
+                      background: '#22222c',
+                      borderRadius: 4,
+                      borderLeft: isActive ? '3px solid #3b82f6' : '3px solid transparent',
                     }}
-                    title={item.name}
                   >
-                    {item.name}
-                  </span>
-                  <div style={{ display: 'flex', gap: 4 }}>
-                    <button
-                      disabled={!metadata}
-                      onClick={() => applySnapshotToCurrentModel(item.data, item.name)}
-                      style={{
-                        ...miniBtnStyle,
-                        background: metadata ? '#3b82f6' : '#334155',
-                        color: '#fff',
-                        border: 'none',
-                      }}
-                    >
-                      適用
-                    </button>
-                    <button
-                      onClick={() => handleDeleteMyPose(item.id, item.name)}
-                      style={{
-                        ...miniBtnStyle,
-                        background: '#7f1d1d',
-                        color: '#fecaca',
-                        border: 'none',
-                      }}
-                    >
-                      削除
-                    </button>
+                    {isEditing ? (
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                        <input
+                          type="text"
+                          value={editingPoseName}
+                          onChange={(e) => setEditingPoseName(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') handleCommitRenameMyPose(item.id);
+                            if (e.key === 'Escape') handleCancelRenameMyPose();
+                          }}
+                          autoFocus
+                          style={{
+                            flex: 1,
+                            padding: '3px 6px',
+                            fontSize: 11,
+                            borderRadius: 3,
+                            border: '1px solid #60a5fa',
+                            background: '#16161c',
+                            color: '#fff',
+                          }}
+                        />
+                        <button
+                          onClick={() => handleCommitRenameMyPose(item.id)}
+                          style={{
+                            ...miniBtnStyle,
+                            background: '#10b981',
+                            color: '#fff',
+                            border: 'none',
+                          }}
+                        >
+                          保存
+                        </button>
+                        <button
+                          onClick={handleCancelRenameMyPose}
+                          style={miniBtnStyle}
+                        >
+                          取消
+                        </button>
+                      </div>
+                    ) : (
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 4,
+                        }}
+                      >
+                        <span
+                          style={{
+                            fontSize: 11,
+                            color: '#e2e8f0',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                            flex: 1,
+                          }}
+                          title={item.name}
+                        >
+                          {item.name}
+                        </span>
+                        <div style={{ display: 'flex', gap: 3, flexShrink: 0 }}>
+                          <button
+                            disabled={!metadata}
+                            onClick={() => applySnapshotToCurrentModel(item.data, item.name, item.id)}
+                            style={{
+                              ...miniBtnStyle,
+                              background: metadata ? '#3b82f6' : '#334155',
+                              color: '#fff',
+                              border: 'none',
+                              cursor: metadata ? 'pointer' : 'not-allowed',
+                            }}
+                          >
+                            適用
+                          </button>
+                          <button
+                            disabled={!metadata}
+                            onClick={() => handleOverwriteMyPose(item)}
+                            title="現在の調整内容でこのマイポーズを上書き保存"
+                            style={{
+                              ...miniBtnStyle,
+                              background: metadata ? '#0f766e' : '#334155',
+                              color: '#fff',
+                              border: 'none',
+                              cursor: metadata ? 'pointer' : 'not-allowed',
+                            }}
+                          >
+                            上書き
+                          </button>
+                          <button
+                            onClick={() => handleStartRenameMyPose(item)}
+                            style={miniBtnStyle}
+                          >
+                            改名
+                          </button>
+                          <button
+                            onClick={() => handleDeleteMyPose(item.id, item.name)}
+                            style={{
+                              ...miniBtnStyle,
+                              background: '#7f1d1d',
+                              color: '#fecaca',
+                              border: 'none',
+                            }}
+                          >
+                            削除
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           ) : (
             <div style={{ fontSize: 11, color: '#9ca3af' }}>
