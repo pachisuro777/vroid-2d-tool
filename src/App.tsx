@@ -20,6 +20,25 @@ const EXPRESSION_LABELS: Record<string, string> = {
   oh: '口：お',
 };
 
+/** ワンクリック表情プリセット定義（複合ブレンド対応） */
+interface ExpressionPreset {
+  id: string;
+  label: string;
+  weights: Record<string, number>;
+}
+
+const EXPRESSION_PRESETS: ExpressionPreset[] = [
+  { id: 'neutral', label: '通常', weights: {} },
+  { id: 'smile', label: '笑顔', weights: { happy: 0.85 } },
+  { id: 'winkSmile', label: 'ウインク笑顔', weights: { happy: 0.75, blinkLeft: 1.0, aa: 0.25 } },
+  { id: 'relaxed', label: 'ほほえみ', weights: { relaxed: 0.8 } },
+  { id: 'surprised', label: '驚き', weights: { surprised: 0.9, oh: 0.5 } },
+  { id: 'angry', label: '怒り', weights: { angry: 0.9 } },
+  { id: 'sad', label: '悲しみ', weights: { sad: 0.85 } },
+  { id: 'troubled', label: '困り笑い', weights: { happy: 0.45, sad: 0.5 } },
+  { id: 'shout', label: '叫び顔', weights: { angry: 0.75, surprised: 0.4, aa: 1.0 } },
+];
+
 function getExpressionLabel(name: string): string {
   return EXPRESSION_LABELS[name] ?? name;
 }
@@ -33,6 +52,7 @@ export function App() {
   const [statusMessage, setStatusMessage] = useState<string>('まずはキャラクターの .vrm ファイルを入れてください');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [preview2D, setPreview2D] = useState<string | null>(null);
+  const [activeExprPreset, setActiveExprPreset] = useState<string>('neutral');
 
   const [params, setParams] = useState<ViewerParams>({
     showSkeleton: false,
@@ -66,7 +86,6 @@ export function App() {
     setErrorMessage(null);
 
     const lowerName = file.name.toLowerCase();
-    // よくある間違い（.vroid編集ファイル）を優しく案内
     if (lowerName.endsWith('.vroid')) {
       setErrorMessage(
         '「.vroid」はVRoid Studioの編集用ファイルのため読み込めません。VRoid Studio右上の「VRMエクスポート」から書き出した「.vrm」ファイルを選んでください。'
@@ -80,7 +99,7 @@ export function App() {
     }
 
     try {
-      setStatusMessage(`読み込み中...`);
+      setStatusMessage('読み込み中...');
       const meta = await engineRef.current.loadFromFile(file);
       setMetadata(meta);
 
@@ -89,14 +108,19 @@ export function App() {
         initialExpressions[name] = 0;
       });
 
+      setActiveExprPreset('neutral');
       setParams((prev) => ({
         ...prev,
         posePreset: 'relaxed',
         expressionWeights: initialExpressions,
       }));
       setStatusMessage(`読み込み完了：${meta.fileName}`);
-    } catch {
-      setErrorMessage('ファイルの読み込みに失敗しました。VRoid Studioから書き出した .vrm ファイルか確認してください。');
+    } catch (err) {
+      console.error('VRM Load Error:', err);
+      const detail = err instanceof Error ? err.message : String(err);
+      setErrorMessage(
+        `ファイルの読み込みに失敗しました。正しい .vrm ファイルか確認してください。（詳細: ${detail}）`
+      );
     }
   };
 
@@ -130,12 +154,15 @@ export function App() {
     setStatusMessage('画像を「ダウンロード」フォルダに保存しました');
   };
 
-  const resetExpressions = () => {
-    const cleared: Record<string, number> = {};
-    metadata?.expressionNames.forEach((n) => {
-      cleared[n] = 0;
+  /** ワンクリック表情プリセットを適用（モデルに存在する表情のみ安全に反映） */
+  const applyExpressionPreset = (preset: ExpressionPreset) => {
+    if (!metadata) return;
+    const nextWeights: Record<string, number> = {};
+    metadata.expressionNames.forEach((name) => {
+      nextWeights[name] = preset.weights[name] ?? 0;
     });
-    setParams((prev) => ({ ...prev, expressionWeights: cleared }));
+    setActiveExprPreset(preset.id);
+    setParams((prev) => ({ ...prev, expressionWeights: nextWeights }));
   };
 
   return (
@@ -250,7 +277,7 @@ export function App() {
       {/* 右側：3ステップ操作パネル */}
       <aside
         style={{
-          width: 350,
+          width: 360,
           padding: 16,
           background: '#16161a',
           color: '#f0f0f0',
@@ -267,7 +294,7 @@ export function App() {
           <div style={{ fontSize: 12, color: '#9ca3af', marginTop: 4 }}>{statusMessage}</div>
         </div>
 
-        {/* エラー時の優しい日本語案内 */}
+        {/* エラー時の案内 */}
         {errorMessage && (
           <div
             style={{
@@ -278,6 +305,7 @@ export function App() {
               borderRadius: 6,
               fontSize: 12,
               lineHeight: 1.5,
+              wordBreak: 'break-word',
             }}
           >
             {errorMessage}
@@ -316,54 +344,86 @@ export function App() {
         <section style={{ ...cardStyle, opacity: metadata ? 1 : 0.5 }}>
           <div style={stepTitleStyle}>② ポーズと表情を決める</div>
 
-          <label style={{ fontSize: 12, display: 'block', marginBottom: 4 }}>ポーズ</label>
-          <select
-            disabled={!metadata?.isVrm}
-            value={params.posePreset}
-            onChange={(e) => setParams({ ...params, posePreset: e.target.value as PosePresetId })}
-            style={{ width: '100%', padding: 6, fontSize: 13, borderRadius: 4 }}
-          >
-            <option value="relaxed">自然な立ちポーズ</option>
-            <option value="walk">歩きポーズ</option>
-            <option value="wave">手をふるポーズ</option>
-            <option value="tpose">Tポーズ（初期状態）</option>
-          </select>
+          <div>
+            <label style={{ fontSize: 12, display: 'block', marginBottom: 4 }}>ポーズ（10種類）</label>
+            <select
+              disabled={!metadata?.isVrm}
+              value={params.posePreset}
+              onChange={(e) => setParams({ ...params, posePreset: e.target.value as PosePresetId })}
+              style={{ width: '100%', padding: 6, fontSize: 13, borderRadius: 4 }}
+            >
+              <option value="relaxed">自然な立ちポーズ</option>
+              <option value="walk">歩きポーズ</option>
+              <option value="wave">手をふるポーズ</option>
+              <option value="peace">ピースポーズ</option>
+              <option value="guts">ガッツポーズ</option>
+              <option value="armsCrossed">腕組みポーズ</option>
+              <option value="handsOnHips">腰に手を当てる</option>
+              <option value="lookBack">振り返りポーズ</option>
+              <option value="bow">お辞儀ポーズ</option>
+              <option value="tpose">Tポーズ（初期状態）</option>
+            </select>
+          </div>
 
+          {/* ワンクリック表情プリセット */}
           {metadata && metadata.expressionNames.length > 0 && (
-            <div style={{ marginTop: 8 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-                <span style={{ fontSize: 12 }}>表情</span>
-                <button onClick={resetExpressions} style={{ fontSize: 11, cursor: 'pointer' }}>
-                  表情をリセット
-                </button>
-              </div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 160, overflowY: 'auto' }}>
-                {metadata.expressionNames.map((name) => (
-                  <div key={name}>
-                    <label style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
-                      <span>{getExpressionLabel(name)}</span>
-                      <span>{Math.round((params.expressionWeights[name] ?? 0) * 100)}%</span>
-                    </label>
-                    <input
-                      type="range"
-                      min={0}
-                      max={1}
-                      step={0.05}
-                      value={params.expressionWeights[name] ?? 0}
-                      onChange={(e) =>
-                        setParams({
-                          ...params,
-                          expressionWeights: {
-                            ...params.expressionWeights,
-                            [name]: parseFloat(e.target.value),
-                          },
-                        })
-                      }
-                      style={{ width: '100%' }}
-                    />
-                  </div>
+            <div style={{ marginTop: 4 }}>
+              <div style={{ fontSize: 12, marginBottom: 6 }}>かんたん表情ボタン</div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 5 }}>
+                {EXPRESSION_PRESETS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    onClick={() => applyExpressionPreset(preset)}
+                    style={{
+                      padding: '6px 4px',
+                      fontSize: 11,
+                      cursor: 'pointer',
+                      borderRadius: 4,
+                      border: 'none',
+                      color: '#fff',
+                      background: activeExprPreset === preset.id ? '#3b82f6' : '#2e2e38',
+                      fontWeight: activeExprPreset === preset.id ? 'bold' : 'normal',
+                    }}
+                  >
+                    {preset.label}
+                  </button>
                 ))}
               </div>
+
+              {/* 細かい表情スライダー（折りたたみ） */}
+              <details style={{ marginTop: 8, fontSize: 12 }}>
+                <summary style={{ cursor: 'pointer', color: '#cbd5e1' }}>
+                  表情をスライダーで微調整する
+                </summary>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 160, overflowY: 'auto', marginTop: 8 }}>
+                  {metadata.expressionNames.map((name) => (
+                    <div key={name}>
+                      <label style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11 }}>
+                        <span>{getExpressionLabel(name)}</span>
+                        <span>{Math.round((params.expressionWeights[name] ?? 0) * 100)}%</span>
+                      </label>
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        value={params.expressionWeights[name] ?? 0}
+                        onChange={(e) => {
+                          setActiveExprPreset('custom');
+                          setParams({
+                            ...params,
+                            expressionWeights: {
+                              ...params.expressionWeights,
+                              [name]: parseFloat(e.target.value),
+                            },
+                          });
+                        }}
+                        style={{ width: '100%' }}
+                      />
+                    </div>
+                  ))}
+                </div>
+              </details>
             </div>
           )}
         </section>
@@ -408,7 +468,6 @@ export function App() {
             </div>
           </div>
 
-          {/* かんたんプリセット */}
           <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 6 }}>
             <div style={{ fontSize: 11, color: '#9ca3af' }}>ドット絵の細かさ</div>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 4 }}>
@@ -448,7 +507,7 @@ export function App() {
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 10 }}>
             <div>
               <label style={{ display: 'flex', justifyContent: 'space-between' }}>
-                <span>腕の下げ角度</span>
+                <span>腕の下げ角度（立ち・歩き等）</span>
                 <span>{params.armDownDeg}°</span>
               </label>
               <input

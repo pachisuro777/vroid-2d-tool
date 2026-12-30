@@ -1,5 +1,16 @@
 export type Export2DMode = 'normal' | 'lineart' | 'pixel';
-export type PosePresetId = 'relaxed' | 'tpose' | 'walk' | 'wave';
+
+export type PosePresetId =
+  | 'relaxed'
+  | 'walk'
+  | 'wave'
+  | 'armsCrossed'
+  | 'handsOnHips'
+  | 'guts'
+  | 'bow'
+  | 'lookBack'
+  | 'peace'
+  | 'tpose';
 
 export interface Export2DOptions {
   pixelSize: number;     // ドット画の縦解像度 (例: 64 ~ 160)
@@ -19,7 +30,7 @@ export interface ModelMetadata {
 export interface ViewerParams {
   showSkeleton: boolean;
   posePreset: PosePresetId;
-  armDownDeg: number; // 腕の下げ角度の微調整 (0 ~ 85度)
+  armDownDeg: number; // 腕の下げ角度の微調整 (20 ~ 82度)
   expressionWeights: Record<string, number>;
   exportOptions: Export2DOptions;
 }

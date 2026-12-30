@@ -164,9 +164,6 @@ export class CharacterEngine {
     this.controls.update();
   }
 
-  /**
-   * ボタン操作用：キャラクターの周囲を水平方向に回転
-   */
   public rotateCamera(deltaDeg: number): void {
     const offset = this.camera.position.clone().sub(this.controls.target);
     offset.applyAxisAngle(new THREE.Vector3(0, 1, 0), THREE.MathUtils.degToRad(deltaDeg));
@@ -174,9 +171,6 @@ export class CharacterEngine {
     this.controls.update();
   }
 
-  /**
-   * ボタン操作用：拡大（< 1.0）または縮小（> 1.0）
-   */
   public zoomCamera(scaleFactor: number): void {
     const offset = this.camera.position.clone().sub(this.controls.target);
     const nextLength = THREE.MathUtils.clamp(offset.length() * scaleFactor, 0.4, 10.0);
@@ -195,34 +189,130 @@ export class CharacterEngine {
     );
   }
 
+  /**
+   * VRMHumanoid正規化ボーンへのポーズプリセット適用（全10種）
+   */
   private applyPose(preset: PosePresetId, armDownDeg: number): void {
     if (!this.currentVrm?.humanoid) return;
     this.currentVrm.humanoid.resetNormalizedPose();
 
-    if (preset === 'tpose') return;
+    switch (preset) {
+      case 'tpose':
+        return;
 
-    if (preset === 'relaxed') {
-      this.setBoneRotation('leftUpperArm', 0, 0, -armDownDeg);
-      this.setBoneRotation('rightUpperArm', 0, 0, armDownDeg);
-      this.setBoneRotation('leftLowerArm', 0, 8, -5);
-      this.setBoneRotation('rightLowerArm', 0, -8, 5);
-      this.setBoneRotation('leftUpperLeg', 0, 0, -2);
-      this.setBoneRotation('rightUpperLeg', 0, 0, 2);
-    } else if (preset === 'walk') {
-      this.setBoneRotation('leftUpperArm', 20, 0, -armDownDeg);
-      this.setBoneRotation('rightUpperArm', -20, 0, armDownDeg);
-      this.setBoneRotation('leftLowerArm', 0, 20, 0);
-      this.setBoneRotation('rightLowerArm', 0, -25, 0);
-      this.setBoneRotation('leftUpperLeg', -18, 0, 0);
-      this.setBoneRotation('leftLowerLeg', 15, 0, 0);
-      this.setBoneRotation('rightUpperLeg', 18, 0, 0);
-      this.setBoneRotation('rightLowerLeg', 22, 0, 0);
-      this.setBoneRotation('spine', 4, 0, 0);
-    } else if (preset === 'wave') {
-      this.setBoneRotation('leftUpperArm', 0, 0, -armDownDeg);
-      this.setBoneRotation('rightUpperArm', -20, 0, -35);
-      this.setBoneRotation('rightLowerArm', 0, -80, 0);
-      this.setBoneRotation('head', 0, 5, -5);
+      case 'relaxed':
+        // 自然な立ちポーズ
+        this.setBoneRotation('leftUpperArm', 0, 0, -armDownDeg);
+        this.setBoneRotation('rightUpperArm', 0, 0, armDownDeg);
+        this.setBoneRotation('leftLowerArm', 0, -10, -5);
+        this.setBoneRotation('rightLowerArm', 0, 10, 5);
+        this.setBoneRotation('leftUpperLeg', 0, 0, -2);
+        this.setBoneRotation('rightUpperLeg', 0, 0, 2);
+        break;
+
+      case 'walk':
+        // 歩きポーズ
+        this.setBoneRotation('leftUpperArm', 0, -22, -armDownDeg);
+        this.setBoneRotation('rightUpperArm', 0, -22, armDownDeg);
+        this.setBoneRotation('leftLowerArm', 0, -25, 0);
+        this.setBoneRotation('rightLowerArm', 0, 20, 0);
+        this.setBoneRotation('leftUpperLeg', -18, 0, 0);
+        this.setBoneRotation('leftLowerLeg', 15, 0, 0);
+        this.setBoneRotation('rightUpperLeg', 18, 0, 0);
+        this.setBoneRotation('rightLowerLeg', 22, 0, 0);
+        this.setBoneRotation('spine', 4, 0, 0);
+        break;
+
+      case 'wave':
+        // 手をふるポーズ
+        this.setBoneRotation('leftUpperArm', 0, 0, -armDownDeg);
+        this.setBoneRotation('leftLowerArm', 0, -10, -5);
+        this.setBoneRotation('rightUpperArm', 0, 15, -30);
+        this.setBoneRotation('rightLowerArm', 0, 95, 10);
+        this.setBoneRotation('head', 0, 6, -6);
+        break;
+
+      case 'armsCrossed':
+        // 腕組みポーズ
+        this.setBoneRotation('leftUpperArm', 18, -32, -52);
+        this.setBoneRotation('leftLowerArm', 0, -105, 12);
+        this.setBoneRotation('rightUpperArm', 12, 32, 52);
+        this.setBoneRotation('rightLowerArm', 0, 105, -18);
+        this.setBoneRotation('chest', -3, 0, 0);
+        this.setBoneRotation('leftUpperLeg', 0, 0, -3);
+        this.setBoneRotation('rightUpperLeg', 0, 0, 3);
+        break;
+
+      case 'handsOnHips':
+        // 腰に手を当てる（自信満々ポーズ）
+        this.setBoneRotation('leftUpperArm', 0, -8, -44);
+        this.setBoneRotation('leftLowerArm', 0, -78, -22);
+        this.setBoneRotation('rightUpperArm', 0, 8, 44);
+        this.setBoneRotation('rightLowerArm', 0, 78, 22);
+        this.setBoneRotation('chest', -4, 0, 0);
+        this.setBoneRotation('leftUpperLeg', 0, 0, -4);
+        this.setBoneRotation('rightUpperLeg', 0, 0, 4);
+        break;
+
+      case 'guts':
+        // ガッツポーズ
+        this.setBoneRotation('leftUpperArm', 0, 0, -armDownDeg);
+        this.setBoneRotation('leftLowerArm', 0, -15, 0);
+        this.setBoneRotation('rightUpperArm', -10, 28, 12);
+        this.setBoneRotation('rightLowerArm', 0, 110, 0);
+        this.setBoneRotation('spine', 0, -8, 0);
+        this.setBoneRotation('head', -4, 8, 0);
+        // 右手の指を軽く握る（指ボーンがあるモデルのみ適用）
+        this.setBoneRotation('rightIndexProximal', 0, 0, 70);
+        this.setBoneRotation('rightIndexIntermediate', 0, 0, 70);
+        this.setBoneRotation('rightMiddleProximal', 0, 0, 75);
+        this.setBoneRotation('rightMiddleIntermediate', 0, 0, 75);
+        this.setBoneRotation('rightRingProximal', 0, 0, 75);
+        this.setBoneRotation('rightRingIntermediate', 0, 0, 75);
+        this.setBoneRotation('rightLittleProximal', 0, 0, 75);
+        this.setBoneRotation('rightLittleIntermediate', 0, 0, 75);
+        break;
+
+      case 'bow':
+        // お辞儀ポーズ
+        this.setBoneRotation('spine', 18, 0, 0);
+        this.setBoneRotation('chest', 14, 0, 0);
+        this.setBoneRotation('neck', 8, 0, 0);
+        this.setBoneRotation('leftUpperArm', 0, -14, -armDownDeg);
+        this.setBoneRotation('rightUpperArm', 0, 14, armDownDeg);
+        this.setBoneRotation('leftLowerArm', 0, -12, 0);
+        this.setBoneRotation('rightLowerArm', 0, 12, 0);
+        break;
+
+      case 'lookBack':
+        // 振り返りポーズ
+        this.setBoneRotation('hips', 0, -28, 0);
+        this.setBoneRotation('spine', 0, 14, 0);
+        this.setBoneRotation('chest', 0, 14, 0);
+        this.setBoneRotation('neck', 0, 14, 0);
+        this.setBoneRotation('head', 0, 16, -4);
+        this.setBoneRotation('leftUpperArm', 0, 0, -armDownDeg);
+        this.setBoneRotation('rightUpperArm', 0, 0, armDownDeg);
+        this.setBoneRotation('leftLowerArm', 0, -15, 0);
+        this.setBoneRotation('rightLowerArm', 0, 15, 0);
+        break;
+
+      case 'peace':
+        // ピースポーズ（指ボーンがあるモデルではVサインを形成）
+        this.setBoneRotation('leftUpperArm', 0, 0, -armDownDeg);
+        this.setBoneRotation('leftLowerArm', 0, -10, -5);
+        this.setBoneRotation('rightUpperArm', -10, 22, 18);
+        this.setBoneRotation('rightLowerArm', 15, 110, 0);
+        this.setBoneRotation('head', 0, -6, 6);
+        // 薬指・小指・親指を折り、人差し指・中指を広げる
+        this.setBoneRotation('rightIndexProximal', 0, -12, 0);
+        this.setBoneRotation('rightMiddleProximal', 0, 12, 0);
+        this.setBoneRotation('rightRingProximal', 0, 0, 80);
+        this.setBoneRotation('rightRingIntermediate', 0, 0, 80);
+        this.setBoneRotation('rightLittleProximal', 0, 0, 80);
+        this.setBoneRotation('rightLittleIntermediate', 0, 0, 80);
+        this.setBoneRotation('rightThumbProximal', 0, 35, 35);
+        break;
     }
   }
 
